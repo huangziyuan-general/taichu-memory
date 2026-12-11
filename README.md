@@ -71,6 +71,26 @@ renderHits(hits); // 「session-42#9:0（命中 0.62·部署环境）：摘录�
 
 索引是派生物——真相永远是账本 + 调用方的文档块，索引删了重跑即得，永不参与一致性判定。
 
+### 向量召回（opt-in，v0.4.0）
+
+词法检索救不了「查询词与答案词零共现」的盲区（评测题 q10 就是刻意的靶子）。想要语义召回，显式开启 embedding——不配置就永远是纯词法，文本绝不静默出网：
+
+```js
+import { openIndex, upsertChunks, syncVectors, hybridSearch } from 'taichu-memory/recall';
+import { makeEmbedder } from 'taichu-memory/embedding';
+
+const embed = makeEmbedder({ baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-...', model: 'text-embedding-3-small' });
+const { ok, db } = await openIndex('./ledgers/index.db');
+upsertChunks(db, docs);
+await syncVectors(db, embed); // 只嵌新增/变更块（hash 对账），失败降级词法
+const hits = hybridSearch(db, query, queryVec, { minSim: 0.3 }); // 词法榜 + 向量榜 RRF 融合
+```
+
+- 接口口径：OpenAI 兼容 `POST {baseUrl}/embeddings`，Bearer 鉴权（本地端点 apiKey 可空）；零 SDK 依赖，Node 22 内置 fetch。
+- 融合用 RRF（k=60）：bm25 与余弦量纲不可通约，不玩加权；`minSim`（默认 0.3）挡向量噪声，与 `minHitRatio` 同一调法。
+- 向量同样是派生物：vectors 表存生成时的 chunk hash，内容变过自动重嵌；换 embedding 模型（维度变了）整表失效重嵌。embedding 端点挂了 → 词法兜底 + degraded 如实上报，绝不半开半坏。
+- 评测脚本同款开关：`npm run recall-eval -- --embedding-base-url U --embedding-model M`——q10 应从 ✗ 翻 ✓，翻不动就是融合层的问题。
+
 `turn` 是单调递增的时间锚——消息序号、会话轮次、任意调用方定义的 tick。「第 N 轮时世界是什么样」由 `factsAt` / `cognitionFlatRows(atTurn)` 推演，不依赖墙钟。
 
 ## DSH 插件壳（即装即用）
@@ -85,6 +105,8 @@ renderHits(hits); // 「session-42#9:0（命中 0.62·部署环境）：摘录�
 | `taichu_brief` | 上下文简报：世界状态 + 认知 + 欠账（超期置顶）+ 可选相关召回 |
 
 账本落 `config.root`（缺省 `~/.taichu`，跨会话全局）。记忆回放凭证据不凭印象：模型说「我记得用户说过 X」，你可以在 `facts.json` 里看到 X 是第几轮、从哪句话来的。
+
+embedding opt-in 同样在插件配置里：`embeddingEnabled: true` + `embeddingBaseUrl` / `embeddingApiKey` / `embeddingModel` 三件套——`enabled` 开了但 baseUrl/model 缺失，挂载直接 fail-fast，不给你半配的静默状态。开起来之后 `taichu_index` 自动补向量、`taichu_recall` / `taichu_brief` 自动走混合检索，端点挂了降级词法并在返回里带 `degraded` 标记。
 
 兼容性：宿主服务依赖 `tools` + `systemPrompt`（不声明 `fs`/`llm`——账本走 node:fs 落全局目录，太初零模型）。壳路径有 mock ctx 全链路测试护住；真机宿主实测记录随版本更新。
 
