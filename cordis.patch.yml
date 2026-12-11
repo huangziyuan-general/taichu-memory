@@ -1,0 +1,13 @@
+# taichu-memory bundle patch: one insert registering the plugin.
+# The row id MUST match the node half's exported cordis `name` (lib/dsh-entry.js).
+# Config values stay in sync with resolveConfig defaults in lib/dsh-entry.js —
+# patch 里显式给的值会覆盖 schema default（novel-forge 0.13.1 的旧值教训）。
+- insert:
+    - id: 'taichu-memory'
+      name: 'taichu-memory'
+      config:
+        root: ''
+        budgetChars: 6000
+        limit: 8
+        minHitRatio: 0.25
+        allowAsserted: false

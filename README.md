@@ -28,6 +28,7 @@ append-only 的**时点世界模型账本**：谁在第 N 轮以为世界是什�
 | `recall` | 召回检索：`node:sqlite` FTS5 + CJK bigram + bm25（实测 2 万块均 11ms）；`upTo` 时点闸门——「截至第 N 轮能查到什么」；`label` 标签增强治词法盲区 |
 | `briefing` | 上下文简报：三本账视图 + 召回结果按预算拼包；超期承诺置顶；负向条款（不知道）整行呈现绝不字符截断 |
 | `eval` | 评测内核：出题-断言-零模型判分纯函数（`gradeCase` / `validateSuite` / `scoreSuite`），随包发布 |
+| `dsh-entry` | DSH 宿主插件壳：4 个 `taichu_*` 工具 + 常驻记忆纪律提示（可选装，库用户零感知） |
 
 索引是派生物——真相永远是账本 + 调用方的文档块，索引删了重跑即得，永不参与一致性判定。
 
@@ -71,6 +72,21 @@ renderHits(hits); // 「session-42#9:0（命中 0.62·部署环境）：摘录�
 索引是派生物——真相永远是账本 + 调用方的文档块，索引删了重跑即得，永不参与一致性判定。
 
 `turn` 是单调递增的时间锚——消息序号、会话轮次、任意调用方定义的 tick。「第 N 轮时世界是什么样」由 `factsAt` / `cognitionFlatRows(atTurn)` 推演，不依赖墙钟。
+
+## DSH 插件壳（即装即用）
+
+装进 DSH 宿主后自动挂 4 个工具 + 一段常驻记忆纪律提示：
+
+| 工具 | 职责 |
+|---|---|
+| `taichu_index` | 来源文本块进召回索引（证据闸的原文库） |
+| `taichu_remember` | facts / cognition / pledge_setup / pledge_settle——**每条事实必须带 source+quote**，quote 逐字回索引原文校验，改写转述拒收；`asserted` 类默认禁用（那是人的裁决权，模型不许绕闸） |
+| `taichu_recall` | 检索 + `upto` 时点闸门，引用带出处 `source#anchor:seq` |
+| `taichu_brief` | 上下文简报：世界状态 + 认知 + 欠账（超期置顶）+ 可选相关召回 |
+
+账本落 `config.root`（缺省 `~/.taichu`，跨会话全局）。记忆回放凭证据不凭印象：模型说「我记得用户说过 X」，你可以在 `facts.json` 里看到 X 是第几轮、从哪句话来的。
+
+兼容性：宿主服务依赖 `tools` + `systemPrompt`（不声明 `fs`/`llm`——账本走 node:fs 落全局目录，太初零模型）。壳路径有 mock ctx 全链路测试护住；真机宿主实测记录随版本更新。
 
 ## 评测随包发布
 
