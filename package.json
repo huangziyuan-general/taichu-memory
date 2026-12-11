@@ -1,37 +1,39 @@
 {
-    "name": "taichu-memory",
-    "version": "0.1.0",
-    "description": "太初 Taichu — append-only 的时点世界模型账本：谁在第 N 轮以为世界是什么样、欠着什么账、状态如何演化。零模型可判定、写入须证据、时点可重放、自带 FTS5 召回。",
-    "type": "module",
-    "main": "lib/ledger-core.js",
-    "exports": {
-        ".": "./lib/ledger-core.js",
-        "./facts": "./lib/facts.js",
-        "./cognition": "./lib/cognition.js",
-        "./pledges": "./lib/pledges.js",
-        "./recall": "./lib/recall.js",
-        "./store": "./lib/store.js",
-        "./briefing": "./lib/briefing.js"
-    },
-    "scripts": {
-        "test": "node --test test/*.test.mjs"
-    },
-    "keywords": [
-        "agent-memory",
-        "world-model",
-        "ledger",
-        "append-only",
-        "belief-tracking",
-        "structured-memory",
-        "太初"
-    ],
-    "author": "huangshengju",
-    "license": "MIT",
-    "engines": {
-        "node": ">=22.0.0"
-    },
-    "repository": {
-        "type": "git",
-        "url": "git+https://github.com/huangziyuan-general/taichu-memory.git"
-    }
+  "name": "taichu-memory",
+  "version": "0.2.0",
+  "description": "太初 Taichu — append-only 的时点世界模型账本：谁在第 N 轮以为世界是什么样、欠着什么账、状态如何演化。零模型可判定、写入须证据、时点可重放、自带 FTS5 召回。",
+  "type": "module",
+  "main": "lib/ledger-core.js",
+  "exports": {
+    ".": "./lib/ledger-core.js",
+    "./facts": "./lib/facts.js",
+    "./cognition": "./lib/cognition.js",
+    "./pledges": "./lib/pledges.js",
+    "./recall": "./lib/recall.js",
+    "./store": "./lib/store.js",
+    "./briefing": "./lib/briefing.js",
+    "./eval": "./lib/eval.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "recall-eval": "node scripts/recall-eval.mjs"
+  },
+  "keywords": [
+    "agent-memory",
+    "world-model",
+    "ledger",
+    "append-only",
+    "belief-tracking",
+    "structured-memory",
+    "太初"
+  ],
+  "author": "huangshengju",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huangziyuan-general/taichu-memory.git"
+  }
 }

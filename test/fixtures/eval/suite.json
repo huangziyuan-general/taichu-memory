@@ -1,0 +1,16 @@
+{
+  "note": "太初自带评测题集。引文均摘自 corpus.json 原文（validateSuite 会逐条验真，假题拒收跑分）。q10 是词法盲区题：查询词与答案词不共现，考标签增强；它当前不过 = 基线留白，不是 bug。",
+  "cases": [
+    { "id": "q01", "q": "存储选型定了什么数据库", "expectSource": "demo", "expectAnchor": 1, "category": "entity", "expectQuotes": ["草稿存储用 SQLite", "零运维、单文件好备份"] },
+    { "id": "q02", "q": "灰度和全量切换定在什么时候", "expectSource": "demo", "expectAnchor": 2, "category": "timeline", "expectQuotes": ["三月底之前完成灰度", "四月十五号之前全量切换"] },
+    { "id": "q03", "q": "迁移脚本谁负责", "expectSource": "demo", "expectAnchor": 2, "category": "relation", "expectQuotes": ["老周负责迁移脚本"] },
+    { "id": "q04", "q": "凌晨的写入延迟故障是怎么回事", "expectSource": "demo", "expectAnchor": 3, "category": "event", "expectQuotes": ["写入延迟冲到八百毫秒", "查下来是索引没建", "延迟回落到二十毫秒以内"] },
+    { "id": "q05", "q": "回滚预案的备份窗口我知道吗", "expectSource": "demo", "expectAnchor": 4, "category": "cognition", "expectQuotes": ["我答不上来", "还得问运维组"] },
+    { "id": "q06", "q": "我答应老陈压测报告什么时候交", "expectSource": "demo", "expectAnchor": 5, "category": "pledge", "expectQuotes": ["周五之前把迁移脚本的压测报告", "逾期算我违约"] },
+    { "id": "q07", "q": "压测报告最初定在哪天交", "expectSource": "demo", "expectAnchor": 5, "category": "pledge", "upto": 5, "expectQuotes": ["周五之前把迁移脚本的压测报告"] },
+    { "id": "q08", "q": "全量切换后来提前到哪天", "expectSource": "demo", "expectAnchor": 6, "category": "timeline", "expectQuotes": ["提前到四月八号", "压测报告相应提前到周四交"] },
+    { "id": "q09", "q": "压测报告最后交了没有", "expectSource": "demo", "expectAnchor": 7, "category": "event", "expectQuotes": ["周四中午发进了群里", "比承诺提前一天", "迁移脚本标记为验收通过"] },
+    { "id": "q10", "q": "上新流程是怎么规定的", "expectSource": "demo", "expectAnchor": 8, "category": "event", "expectQuotes": ["先在影子库跑半小时", "再上灰度环境"] },
+    { "id": "q11", "q": "复盘会上定了什么新规矩", "expectSource": "demo", "expectAnchor": 8, "category": "event", "expectQuotes": ["以后每次改索引", "影子库跑半小时"] }
+  ]
+}

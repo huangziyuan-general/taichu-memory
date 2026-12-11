@@ -27,6 +27,7 @@ append-only 的**时点世界模型账本**：谁在第 N 轮以为世界是什�
 | `store` | JSON 持久化：原子写（tmp+rename）、损坏 fail-closed、行守卫读侧执行 |
 | `recall` | 召回检索：`node:sqlite` FTS5 + CJK bigram + bm25（实测 2 万块均 11ms）；`upTo` 时点闸门——「截至第 N 轮能查到什么」；`label` 标签增强治词法盲区 |
 | `briefing` | 上下文简报：三本账视图 + 召回结果按预算拼包；超期承诺置顶；负向条款（不知道）整行呈现绝不字符截断 |
+| `eval` | 评测内核：出题-断言-零模型判分纯函数（`gradeCase` / `validateSuite` / `scoreSuite`），随包发布 |
 
 索引是派生物——真相永远是账本 + 调用方的文档块，索引删了重跑即得，永不参与一致性判定。
 
@@ -59,14 +60,34 @@ overduePledges(pledges, 12); // → [P1] 已超期
 ## 检索（可选层）
 
 ```js
-import { openIndex, upsertChunks, searchChunks } from 'taichu-memory/recall';
+import { openIndex, upsertChunks, searchChunks, renderHits } from 'taichu-memory/recall';
 
-const { ok, db } = await openIndex('./ledgers/index.db'); // ':memory:' 可用
+const { ok, db } = await openIndex('./ledgers/index.db'); // ':memory:' 可用；ok=false 时降级
 upsertChunks(db, [{ source: 'session-42', anchor: 9, seq: 0, text: '用户：生产环境是 TKE', label: '部署环境' }]);
-searchChunks(db, '部署环境是什么', { upTo: 12 }); // upTo = 时点闸门
+const hits = searchChunks(db, '部署环境是什么', { upTo: 12 }); // upTo = 时点闸门
+renderHits(hits); // 「session-42#9:0（命中 0.62·部署环境）：摘录」
 ```
 
+索引是派生物——真相永远是账本 + 调用方的文档块，索引删了重跑即得，永不参与一致性判定。
+
 `turn` 是单调递增的时间锚——消息序号、会话轮次、任意调用方定义的 tick。「第 N 轮时世界是什么样」由 `factsAt` / `cognitionFlatRows(atTurn)` 推演，不依赖墙钟。
+
+## 评测随包发布
+
+检索质量不靠手感，靠数字。`npm run recall-eval` 一条命令：
+
+```
+太初召回评测  语料 8 块  题集 11 题  limit=8 minHitRatio=0.25
+总分：10/11（90.9%）  引文命中：20/22（90.9%）
+```
+
+判分口径（Ornn8 同源，零模型）：出题（问题 + 期望引文）→ 检索 → 归一化引文包含检查 → 出分。三条红线：
+
+1. **判分用块全文，不用 snippet**（截断摘录会把「引文在块后半段」的题误判成失败）；
+2. **题集自检先于判分**——引文归一化后不在语料全文里的假题直接拒收跑分；
+3. **归一化两侧同口径**——去空白与标点，题集与召回正文过同一个函数。
+
+自带语料/题集在 `test/fixtures/eval/`（自包含合成项目场景，11 题，六桶分册：entity / event / timeline / relation / pledge / cognition，含 `upto` 时点闸门题）。当前基线 **10/11（90.9%）**：唯一失分题 q10 是刻意设计的词法盲区（查询词与答案词、连标签都不共现）——它是 embedding 层的回归靶，不是 bug。改检索参数前后各跑一遍，分数说话。
 
 ## 设计红线
 
