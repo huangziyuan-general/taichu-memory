@@ -20,6 +20,16 @@ append-only 的**时点世界模型账本**：谁在第 N 轮以为世界是什�
 2. **时间线排序**——按 `(turn, 原始下标)` 升序，数组序不是时间序（允许补录早期锚点）；
 3. **时点快照**——按 groupKey 取时间线上最后一条，「第 N 轮时是什么样」可重放、可对账。
 
+## 三层配套
+
+| 模块 | 职责 |
+|---|---|
+| `store` | JSON 持久化：原子写（tmp+rename）、损坏 fail-closed、行守卫读侧执行 |
+| `recall` | 召回检索：`node:sqlite` FTS5 + CJK bigram + bm25（实测 2 万块均 11ms）；`upTo` 时点闸门——「截至第 N 轮能查到什么」；`label` 标签增强治词法盲区 |
+| `briefing` | 上下文简报：三本账视图 + 召回结果按预算拼包；超期承诺置顶；负向条款（不知道）整行呈现绝不字符截断 |
+
+索引是派生物——真相永远是账本 + 调用方的文档块，索引删了重跑即得，永不参与一致性判定。
+
 ## 用法
 
 ```js
@@ -44,6 +54,16 @@ factsAt(facts, 5);                         // → []（第 5 轮这条事实还�
 // 承诺 deadline：到期未结算 = 硬告警
 let pledges = makePledge([], { subject: 'agent', action: '给出迁移方案', createdTurn: 5, dueTurn: 10 });
 overduePledges(pledges, 12); // → [P1] 已超期
+```
+
+## 检索（可选层）
+
+```js
+import { openIndex, upsertChunks, searchChunks } from 'taichu-memory/recall';
+
+const { ok, db } = await openIndex('./ledgers/index.db'); // ':memory:' 可用
+upsertChunks(db, [{ source: 'session-42', anchor: 9, seq: 0, text: '用户：生产环境是 TKE', label: '部署环境' }]);
+searchChunks(db, '部署环境是什么', { upTo: 12 }); // upTo = 时点闸门
 ```
 
 `turn` 是单调递增的时间锚——消息序号、会话轮次、任意调用方定义的 tick。「第 N 轮时世界是什么样」由 `factsAt` / `cognitionFlatRows(atTurn)` 推演，不依赖墙钟。
