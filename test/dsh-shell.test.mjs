@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 import { apply, name, inject, Config } from '../lib/dsh-entry.js';
 
 function mockCtx() {
@@ -149,6 +150,117 @@ test('参数纪律：未知字段拒收 / turn 非法拒收 / 坏 JSON 报人话
         assert.equal(emptyIdx.addedCount, 0);
         assert.match(emptyIdx.rejected[0].reason, /还没进索引/); // 空索引：来源不可验 → 拒（fail-closed）
     } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+// ── v0.4.0：embedding opt-in（工具层全链路，真 HTTP 端到端）────────────────────
+
+/** 本地起一个 OpenAI 兼容 /embeddings 端点。mode='ok' 按语义 mock；'500' 恒报错。 */
+async function mockEmbeddingServer(mode = 'ok') {
+    const server = createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+            if (mode === '500') { res.writeHead(500); res.end('boom'); return; }
+            const parsed = JSON.parse(body);
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({
+                data: parsed.input.map((t) => ({
+                    index: parsed.input.indexOf(t),
+                    embedding: /上新|灰度|影子库|新规/.test(t) ? [0, 1, 0] : (/备份|回滚/.test(t) ? [0, 0, 1] : [1, 0, 0]),
+                })),
+            }));
+        });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return { server, port: server.address().port, close: () => new Promise((r) => server.close(r)) };
+}
+
+test('embedding fail-fast：enabled 但缺 baseUrl/model → 挂载直接抛', () => {
+    const { ctx } = mockCtx();
+    assert.throws(() => apply(ctx, { root: join(tmpdir(), `taichu-emb-${Date.now()}`), embeddingEnabled: true, embeddingModel: 'm1' }), /embeddingBaseUrl/);
+    const { ctx: ctx2 } = mockCtx();
+    assert.throws(() => apply(ctx2, { root: join(tmpdir(), `taichu-emb2-${Date.now()}`), embeddingEnabled: true, embeddingBaseUrl: 'https://x/v1' }), /embeddingModel/);
+    // 关闭时其它键忽略、不抛
+    const { ctx: ctx3 } = mockCtx();
+    apply(ctx3, { root: join(tmpdir(), `taichu-emb3-${Date.now()}`), embeddingEnabled: false, embeddingModel: 'm1' });
+});
+
+test('embedding 全链路：index 补向量 → recall hybrid 救词法盲区 → 模式如实上报', async () => {
+    const ep = await mockEmbeddingServer('ok');
+    const root = mkdtempSync(join(tmpdir(), 'taichu-hybrid-'));
+    try {
+        const { ctx, tools } = mockCtx();
+        apply(ctx, {
+            root,
+            embeddingEnabled: true,
+            embeddingBaseUrl: `http://127.0.0.1:${ep.port}/v1`,
+            embeddingApiKey: 'test-key',
+            embeddingModel: 'mock-emb',
+        });
+        const index = toolOf(tools, 'taichu_index');
+        const recall = toolOf(tools, 'taichu_recall');
+
+        await index.execute({ docs: JSON.stringify([
+            { source: 's', anchor: 1, seq: 0, text: '迁移方案定了用 DTS 同步，周五之前完成。' },
+            { source: 's', anchor: 8, seq: 0, label: '教训-复盘新规', text: '复盘会上定了一条新规：以后每次改索引，必须先在影子库跑半小时，再上灰度环境。' },
+        ]) });
+        // index 返回 embedding 计数：两块都嵌了
+        const ins2 = await index.execute({ docs: JSON.stringify([
+            { source: 's', anchor: 1, seq: 0, text: '迁移方案定了用 DTS 同步，周五之前完成。' },
+        ]) });
+        assert.equal(ins2.embedding.degraded, false);
+        assert.equal(ins2.embedding.embedded, 0); // 未变 → 增量跳过
+        assert.equal(ins2.embedding.skipped, 2);
+
+        // q10 同款词法盲区：hybrid 捞回 anchor 8
+        const r = await recall.execute({ q: '上新流程是怎么规定的' });
+        assert.equal(r.mode, 'hybrid');
+        assert.equal(r.degraded, false);
+        assert.ok(r.hits.some((h) => h.anchor === 8), '词法盲区候选必须被向量榜救回');
+
+        // 正常词法查询不受影响，且带 sim
+        const r2 = await recall.execute({ q: '迁移方案' });
+        assert.equal(r2.mode, 'hybrid');
+        assert.equal(r2.hits[0].anchor, 1);
+        assert.ok(r2.hits[0].sim > 0.999);
+    } finally {
+        await ep.close();
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('embedding 降级：端点 500 → 词法兜底 + degraded 上报，绝不吞错', async () => {
+    const ep = await mockEmbeddingServer('500');
+    const root = mkdtempSync(join(tmpdir(), 'taichu-emb-deg-'));
+    try {
+        const { ctx, tools } = mockCtx();
+        apply(ctx, {
+            root,
+            embeddingEnabled: true,
+            embeddingBaseUrl: `http://127.0.0.1:${ep.port}/v1`,
+            embeddingApiKey: 'k',
+            embeddingModel: 'm',
+        });
+        const index = toolOf(tools, 'taichu_index');
+        const recall = toolOf(tools, 'taichu_recall');
+        await index.execute({ docs: JSON.stringify([
+            { source: 's', anchor: 1, seq: 0, text: '迁移方案定了用 DTS 同步。' },
+        ]) });
+        const ins = await index.execute({ docs: JSON.stringify([
+            { source: 's', anchor: 2, seq: 0, text: '备份窗口定在凌晨两点。' },
+        ]) });
+        assert.equal(ins.embedding.degraded, true); // 嵌不上如实报，词法索引不受影响
+        assert.match(ins.embedding.reason, /HTTP 500/);
+
+        const r = await recall.execute({ q: '迁移方案' });
+        assert.equal(r.mode, 'hybrid');
+        assert.equal(r.degraded, true); // 查询向量拿不到 → 降级词法且上报
+        assert.match(r.reason, /HTTP 500/);
+        assert.ok(r.hits.some((h) => h.anchor === 1)); // 词法兜底照常出结果
+    } finally {
+        await ep.close();
         rmSync(root, { recursive: true, force: true });
     }
 });
