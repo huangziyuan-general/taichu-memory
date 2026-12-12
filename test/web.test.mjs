@@ -1,0 +1,211 @@
+// test/web.test.mjs — 面板节点半（lib/web.js）+ 客户端半契约（lib/client.js）。
+//
+// 节点半走真 HTTP 服务器（127.0.0.1 随机端口，真 fetch 全链路）；
+// 客户端半是经典脚本，用 stub window/require 执行 factory 后验证装配契约。
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { createApiHandler, admissionCheck, PREFIX, FENCE_HEADER, writeJson, fail } from '../lib/web.js';
+import { openIndex, upsertChunks } from '../lib/recall.js';
+
+const FENCE = '1';
+
+function mockReq({ host = 'localhost', origin = undefined, fence = FENCE, url = '/' } = {}) {
+    const headers = { host };
+    if (origin !== undefined) headers.origin = origin;
+    if (fence !== null) headers[FENCE_HEADER] = fence; // fence: null = 不带（默认参数别用 undefined 触发）
+    return { headers, url };
+}
+
+function mockRes() {
+    const res = { statusCode: 0, headers: null, body: null };
+    res.writeHead = (status, headers) => { res.statusCode = status; res.headers = headers; };
+    res.end = (body) => { res.body = body; };
+    return res;
+}
+
+test('admissionCheck：Host 白名单 / Origin / fence 三道闸', () => {
+    const allowed = { allowedHosts: new Set(['localhost', '127.0.0.1']) };
+    assert.equal(admissionCheck(mockReq(), allowed), undefined);                       // 全过
+    assert.equal(admissionCheck(mockReq({ host: 'evil.example.com' }), allowed), 403); // rebinding
+    assert.equal(admissionCheck(mockReq({ origin: 'https://evil.example.com' }), allowed), 403);
+    assert.equal(admissionCheck(mockReq({ origin: 'not-a-url' }), allowed), 403);      // 畸形 Origin
+    assert.equal(admissionCheck(mockReq({ fence: null }), allowed), 403);         // 缺 fence
+    // 大写 Host 与带端口归一
+    assert.equal(admissionCheck(mockReq({ host: 'LOCALHOST:3000' }), allowed), undefined);
+});
+
+// ── 全链路：临时 root + 真索引 + 真 HTTP 服务器 ────────────────────────────────
+
+async function withServer(t, fn) {
+    const root = mkdtempSync(join(tmpdir(), 'taichu-web-'));
+    const handler = createApiHandler({
+        root,
+        version: '0.0.0-test',
+        config: { minHitRatio: 0.25, embeddingEnabled: false, autoOpenPanel: true },
+        getEmbedder: () => null,
+        getIndex: async () => {
+            const opened = await openIndex(join(root, 'index.db'));
+            upsertChunks(opened.db, [
+                { source: 's1', anchor: 1, seq: 0, text: '迁移方案定了用 DTS 同步，周五之前完成。' },
+                { source: 's1', anchor: 8, seq: 0, label: '新规', text: '每次改索引必须先在影子库跑半小时再上灰度。' },
+            ]);
+            return opened;
+        },
+    });
+    const server = createServer((req, res) => { handler(req, res); });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    t.after(async () => { await new Promise((r) => server.close(r)); rmSync(root, { recursive: true, force: true }); });
+    const get = async (action, params = {}, { headers = {} } = {}) => {
+        const q = new URLSearchParams({ action, ...params });
+        // 缺省恒带 fence（与面板 apiGet 同款）；不带 fence 的负例显式传 headers: { noFence: true }
+        const finalHeaders = headers.noFence === true ? {} : { [FENCE_HEADER]: FENCE, ...headers };
+        delete finalHeaders.noFence;
+        const res = await fetch(`${base}${PREFIX}?${q}`, { headers: finalHeaders });
+        return { status: res.status, body: await res.json() };
+    };
+    return fn(get, root);
+}
+
+async function seedLedgers(root) {
+    writeFileSync(join(root, 'facts.json'), JSON.stringify([
+        { turn: 2, now: 't2', entity: '用户', key: '部署环境', value: 'TKE', note: '', evidence: { kind: 'quote', source: 's1', quote: '迁移方案' } },
+        { turn: 5, now: 't5', entity: '迁移', key: '方案', value: '影子库先行', note: '', evidence: { kind: 'quote', source: 's1', quote: '影子库' } },
+    ]));
+    writeFileSync(join(root, 'cognition.json'), JSON.stringify([
+        { turn: 1, now: 't1', subject: 'agent', verb: 'doesNotKnow', info: '灰度流程' },
+        { turn: 6, now: 't6', subject: 'agent', verb: 'knows', info: '灰度流程' },
+    ]));
+    writeFileSync(join(root, 'pledges.json'), JSON.stringify([
+        { id: 'P1', subject: 'agent', action: '周五前交迁移报告', createdTurn: 3, dueTurn: 4, status: 'open', note: '' },
+    ]));
+}
+
+test('web 全链路：overview / ledger / factsat / pledges / recall / eval / panel-config', async (t) => {
+    await withServer(t, async (get, root) => {
+        seedLedgers(root);
+
+        // 未带 fence → 403（跨域 fetch 必须带）
+        const noFence = await get('overview', {}, { headers: { noFence: true } });
+        assert.equal(noFence.status, 403);
+
+        // overview：三本账 + 索引 + 存储
+        const ov = await get('overview');
+        assert.equal(ov.body.ok, true);
+        const v = ov.body.value;
+        assert.equal(v.ledgers.facts.rows, 2);
+        assert.equal(v.ledgers.pledges.open, 1);
+        assert.equal(v.ledgers.pledges.overdue, 1); // P1 第4轮到期，当前轮 5/6 > 4
+        assert.equal(v.currentTurn, 6);
+        assert.equal(v.index.available, true);
+        assert.equal(v.index.chunks, 2);
+        assert.equal(v.index.mode, 'lexical');
+        assert.equal(v.root, root);
+
+        // ledger：关键词过滤
+        const lg = await get('ledger', { q: '部署环境' });
+        assert.equal(lg.body.value.facts.length, 1);
+        assert.equal(lg.body.value.facts[0].entity, '用户');
+
+        // factsat：第 5 轮重放（as-of 含第 5 轮）——两条事实都在，未决 P1 在
+        const fa = await get('factsat', { turn: '5' });
+        assert.equal(fa.body.ok, true);
+        assert.equal(fa.body.value.facts.length, 2);
+        assert.ok(fa.body.value.facts.some((f) => f.entity === '用户'));
+        assert.ok(fa.body.value.facts.some((f) => f.entity === '迁移' && f.value === '影子库先行'));
+        assert.ok(fa.body.value.pledges.some((p) => p.id === 'P1'));
+
+        // factsat：第 3 轮重放——第 5 轮的「影子库先行」还不存在（时点闸门）
+        const fa3 = await get('factsat', { turn: '3' });
+        assert.equal(fa3.body.value.facts.length, 1);
+        assert.equal(fa3.body.value.facts[0].entity, '用户');
+
+        // recall：词法命中
+        const rc = await get('recall', { q: '影子库' });
+        assert.equal(rc.body.value.mode, 'lexical');
+        assert.ok(rc.body.value.hits.some((h) => h.anchor === 8));
+        assert.ok(rc.body.value.rendered[0].includes('s1#'));
+
+        // eval：随包题集，词法基线 10/11
+        const ev = await get('eval');
+        assert.equal(ev.body.value.available, true);
+        assert.equal(ev.body.value.passed, 10);
+        assert.equal(ev.body.value.total, 11);
+
+        // panel-config
+        const pc = await get('panel-config');
+        assert.equal(pc.body.value.autoOpenPanel, true);
+        assert.equal(pc.body.value.version, '0.0.0-test');
+
+        // 未知 action → 404 人话
+        const nf = await get('nope');
+        assert.equal(nf.status, 404);
+        assert.match(nf.body.error.message, /overview\/ledger/);
+    });
+});
+
+// ── 客户端半契约：常量对账 + factory 执行 + apply 装配 ────────────────────────
+
+test('client.js 契约：前缀/fence/版本与节点半、package.json 对账', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    assert.ok(code.includes('window.__ModuleLoader__.load'), '必须是经典脚本 factory 形态');
+    assert.match(code, /id:\s*'taichu-memory'/);
+    // 常量对账（防两端漂移）
+    assert.match(code, new RegExp(`API_BASE = '${PREFIX}'`));
+    assert.match(code, new RegExp(`FENCE = '${FENCE_HEADER}'`));
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    assert.match(code, new RegExp(`PLUGIN_VERSION = '${pkg.version}'`));
+});
+
+test('client.js factory 执行 + apply 装配（stub React / 宿主 ctx）', async () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded = null;
+    const windowStub = { __ModuleLoader__: { load: (def) => { loaded = def; } } };
+    new Function('window', code)(windowStub);
+    assert.ok(loaded, '__ModuleLoader__.load 未被调用');
+
+    const reactStub = {
+        createElement: (type, props, ...children) => ({ type, props, children }),
+        useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+        useEffect: () => {},
+        useRef: () => ({ current: null }),
+    };
+    const exports = loaded.factory((name) => {
+        if (name === 'react') return reactStub;
+        throw new Error(`宿主模块表外的东西：${name}`);
+    });
+    assert.deepEqual(exports.inject, ['slots', 'sidebarRightTabs', 'sidebarRight', 'sessions']);
+
+    // mock 宿主 ctx：effect 立即执行；tabs/slots/sidebarRight 记录调用
+    const registered = [];
+    const ctx = {
+        effect(fn) { fn(); return () => {}; },
+        sidebarRightTabs: { register: (def) => registered.push(def) },
+        slots: { inject: (...args) => registered.push(['slot', ...args]), register: (o) => o },
+        sidebarRight: { openTab: (kind) => registered.push(['open', kind]) },
+    };
+    exports.apply(ctx);
+    const tabDef = registered.find((x) => x && x.id === 'taichu-memory');
+    assert.ok(tabDef, 'tab 类型未注册');
+    assert.equal(tabDef.kind, 'taichu-memory');
+    assert.ok(registered.some((x) => Array.isArray(x) && x[0] === 'slot'), '内容 seat 未注册');
+
+    // 自动打开：panel-config fetch（相对 URL 在 node 里必失败 → 兜底 true → openTab 重试成功）
+    await new Promise((r) => setTimeout(r, 700));
+    assert.ok(registered.some((x) => Array.isArray(x) && x[0] === 'open' && x[1] === 'taichu-memory'), '自动打开未发生');
+});
+
+test('writeJson / fail 基元', () => {
+    const res = mockRes();
+    writeJson(res, 200, { ok: true, value: 1 });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(JSON.parse(res.body), { ok: true, value: 1 });
+    fail(res, 400, 'X', '坏参数');
+    assert.equal(res.statusCode, 400);
+    assert.equal(JSON.parse(res.body).error.code, 'X');
+});

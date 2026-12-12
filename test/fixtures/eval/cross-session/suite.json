@@ -1,0 +1,13 @@
+{
+  "note": "跨 session 评测题集。expectSession 是新增字段：判分检查召回块是否来自期望 session。q20 是跨 session 认知题：s2 的认知转变（partition 数与吞吐）在 s3 的上下文里应被正确召回。q21 是 upTo 跨 session 闸门：截至 s2 的第 3 轮，s3 内容不可见。",
+  "cases": [
+    { "id": "q20", "q": "Kafka partition 数和吞吐的关系", "expectSource": "s2", "expectSession": "s2", "expectAnchor": 4, "category": "cognition", "expectQuotes": ["partition 数和吞吐上限是强相关的", "之前一直以为只是并发度的事"] },
+    { "id": "q21", "q": "ClickHouse 物化视图上线后差异修了没有", "expectSource": "s3", "expectSession": "s3", "expectAnchor": 4, "category": "event", "upto": 3, "expectQuotes": ["差了三千多条", "时区没对齐"] },
+    { "id": "q22", "q": "第一个 session 里 Kafka 集群的峰值 QPS 是多少", "expectSource": "s1", "expectSession": "s1", "expectAnchor": 1, "category": "entity", "expectQuotes": ["峰值 QPS 四十万"] },
+    { "id": "q23", "q": "Kafka 消费端迁移的约定", "expectSource": "s1", "expectSession": "s1", "expectAnchor": 4, "category": "pledge", "expectQuotes": ["Kafka 消费端迁到新的框架", "迁移期间双写不停服"] },
+    { "id": "q24", "q": "扩容之后延迟变成了多少", "expectSource": "s2", "expectSession": "s2", "expectAnchor": 3, "category": "event", "expectQuotes": ["延迟从平均八毫秒回落到两毫秒"] },
+    { "id": "q25", "q": "ClickHouse 和 Parquet 的数据一致性靠什么保证", "expectSource": "s3", "expectSession": "s3", "expectAnchor": 2, "category": "relation", "expectQuotes": ["两层数据一致性靠对账任务保证"] },
+    { "id": "q26", "q": "Kafka rebalance 丢消息的问题是怎么解决的", "expectSource": "s1", "expectSession": "s1", "expectAnchor": 3, "category": "event", "expectQuotes": ["补了幂等去重之后才稳住"] },
+    { "id": "q27", "q": "Kafka 集群 partition 数为什么从三十二扩到一百二十八", "expectSource": "s2", "expectSession": "s2", "expectAnchor": 2, "category": "event", "expectQuotes": ["partition 从默认三十二扩到一百二十八"] }
+  ]
+}
