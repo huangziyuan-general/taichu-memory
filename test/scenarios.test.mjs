@@ -9,7 +9,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyFactUpdates, verifyEvidence, factsAt, factsDigest, normEvidence, MIN_EVIDENCE_CHARS } from '../lib/facts.js';
+import { applyFactUpdates, verifyEvidence, factsAt, factsDigest, normEvidence, MIN_EVIDENCE_CHARS, dependencyWarnings } from '../lib/facts.js';
+// 测试内用简称：依赖失效检查（场景④）
+const depWarnings = dependencyWarnings;
 import { applyCognitionUpdates, cognitionFlatRows, cognitionView } from '../lib/cognition.js';
 import { makePledge, settlePledge, overduePledges, openPledges, pledgesDigest } from '../lib/pledges.js';
 
@@ -147,4 +149,97 @@ test('ledger-core 时间线：补录早期锚点不打乱时间序，畸形行�
 test('cognition 词表纪律：非法动词直接抛', () => {
     assert.throws(() => applyCognitionUpdates([], [{ subject: 'a', verb: '得知', info: 'x' }], { turn: 1, now: NOW }), /认知动词非法/);
     assert.throws(() => applyCognitionUpdates([], [{ subject: '', verb: 'knows', info: 'x' }], { turn: 1, now: NOW }), /不能为空/);
+});
+
+// ── 场景④：事实依赖（TME 依赖传播的账本版）────────────────────────────────
+// 设计边界（与 TME 的差异，注释留痕）：TME 的依赖传播是「任务图改值自动传播」，
+// 世界模型账本里改值是语义事件、裁决权在人——所以这里**只告警不改值**：
+// 依赖断链 / 前提变了，由 briefing 把「哪条依赖断了」摆到台面上，人决定怎么修。
+// 依赖声明走严格词法（实体+键全名），不做模糊匹配——模糊匹配会让失效告警不可对账。
+
+test('场景④ 依赖断链：被依赖键截至当前时点不存在 → 该事实失效待复核', () => {
+    let facts = applyFactUpdates([], [
+        { entity: '迁移', key: '方案', value: '影子库先行', evidence: { source: 's1', quote: '先在影子库跑半小时' } },
+    ], { turn: 5, now: NOW }).facts;
+    facts = applyFactUpdates(facts, [
+        {
+            entity: '上线', key: '灰度', value: '影子库验证后上灰度',
+            evidence: { source: 's1', quote: '再上灰度环境' },
+            dependsOn: [{ entity: '迁移', key: '方案', expected: '影子库先行' }],
+        },
+    ], { turn: 6, now: NOW }).facts;
+    // 第 6 轮：被依赖方「迁移·方案」仍是「影子库先行」，与 expected 一致 → 无告警
+    assert.deepEqual(depWarnings(facts, 6), []);
+    // 第 10 轮：被依赖方改值（前提变了）→ 上线·灰度 进 stale，且被依赖键仍在账本里（非断链）
+    facts = applyFactUpdates(facts, [
+        { entity: '迁移', key: '方案', value: '全量直上', note: '用户第 10 轮改口', evidence: { kind: 'asserted', source: 'manual' } },
+    ], { turn: 10, now: NOW }).facts;
+    const w10 = depWarnings(facts, 10);
+    assert.equal(w10.length, 1);
+    assert.equal(w10[0].entity, '上线');
+    assert.equal(w10[0].key, '灰度');
+    assert.equal(w10[0].stale.length, 1);
+    assert.equal(w10[0].stale[0].current, '全量直上');
+    assert.equal(w10[0].broken.length, 0);
+    // 时点推演：第 6 轮（改值前）无告警，第 10 轮（改值后）才出现——依赖检查本身可重放
+    assert.deepEqual(depWarnings(facts, 6), []);
+});
+
+test('场景④补充 依赖断链：被依赖键从未落账 / 被补录覆盖 → 该事实进 broken', () => {
+    // 上线·灰度 依赖一个从未落账的「迁移·回滚预案」→ 断链
+    let facts = applyFactUpdates([], [
+        {
+            entity: '上线', key: '灰度', value: '影子库验证后上灰度',
+            evidence: { source: 's1', quote: '再上灰度环境' },
+            dependsOn: [{ entity: '迁移', key: '回滚预案' }],
+        },
+    ], { turn: 6, now: NOW }).facts;
+    const w = depWarnings(facts, 6);
+    assert.equal(w.length, 1);
+    assert.equal(w[0].broken.length, 1);
+    assert.equal(w[0].broken[0].entity, '迁移');
+    assert.equal(w[0].broken[0].key, '回滚预案');
+    assert.equal(w[0].stale.length, 0);
+});
+
+test('场景④补充 依赖未声明时不参与检查；时点推演在依赖检查里同样成立', () => {
+    let facts = applyFactUpdates([], [
+        { entity: 'A', key: 'x', value: '1', evidence: { kind: 'asserted', source: 'm' } },
+    ], { turn: 1, now: NOW }).facts;
+    facts = applyFactUpdates(facts, [
+        { entity: 'B', key: 'y', value: '2', dependsOn: [{ entity: 'A', key: 'x', expected: '1' }], evidence: { kind: 'asserted', source: 'm' } },
+    ], { turn: 2, now: NOW }).facts;
+    // 第 3 轮依赖还在且值不变 → 无告警
+    assert.deepEqual(depWarnings(facts, 3), []);
+    // 无 dependsOn 声明的 A 永远不参与检查（即使 A 自己被改值）
+    facts = applyFactUpdates(facts, [
+        { entity: 'A', key: 'x', value: '9', evidence: { kind: 'asserted', source: 'm' } },
+    ], { turn: 4, now: NOW }).facts;
+    const w = depWarnings(facts, 4);
+    assert.equal(w.length, 1);
+    assert.equal(w[0].entity, 'B');
+    assert.equal(w[0].stale[0].current, '9');
+});
+
+// ── 场景④端到端：依赖失效进 briefing 包（与超期承诺同位、同优先级）──────────
+test('场景④端到端 事实依赖失效在 briefing 里被显形', async () => {
+    const { assembleBriefing } = await import('../lib/briefing.js');
+    const NOW = '2026-12-11T20:00:00.000Z';
+    let facts = applyFactUpdates([], [{ entity: '迁移', key: '方案', value: '影子库先行', evidence: { kind: 'asserted', source: 'm' } }], { turn: 5, now: NOW }).facts;
+    facts = applyFactUpdates(facts, [{ entity: '上线', key: '灰度', value: '影子验证后上灰度', dependsOn: [{ entity: '迁移', key: '方案', expected: '影子库先行' }], evidence: { kind: 'asserted', source: 'm' } }], { turn: 6, now: NOW }).facts;
+    facts = applyFactUpdates(facts, [{ entity: '迁移', key: '方案', value: '全量直上', evidence: { kind: 'asserted', source: 'manual' } }], { turn: 10, now: NOW }).facts;
+
+    // 第 6 轮（改值前）：前提未变，briefing 无依赖告警
+    const b6 = assembleBriefing({ facts, currentTurn: 6 });
+    assert.equal(b6.sections.find((s) => s.name === 'dependency')?.included, undefined);
+    assert.ok(!b6.text.includes('依赖失效'));
+
+    // 第 10 轮（改值后）：前提变了，依赖段进包且与超期承诺同优先级（priority 0）
+    const b10 = assembleBriefing({ facts, currentTurn: 10 });
+    const dep = b10.sections.find((s) => s.name === 'dependency');
+    assert.ok(dep !== undefined, '改值后依赖段应进包');
+    assert.equal(dep.priority, 0); // 与 overdue 同档
+    assert.ok(b10.text.includes('事实依赖失效'));
+    assert.ok(b10.text.includes('前提变了'));
+    assert.ok(b10.text.includes('迁移·方案→全量直上'));
 });
