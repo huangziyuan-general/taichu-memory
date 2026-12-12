@@ -235,6 +235,42 @@ test('client.js apiGet：宿主取消请求时给友好文案，不漏底层 abo
     }
 });
 
+test('client.js 记忆星图：空账本 demo 图 + 真实账本建图 + 选中高亮', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    const windowStub = { __ModuleLoader__: { load: (def) => { loaded = def; } } };
+    new Function('window', code)(windowStub);
+    const reactStub = { createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }), useState: () => [null, () => {}], useEffect: () => {}, useRef: () => ({ current: null }) };
+    const ex = loaded.factory((name) => name === 'react' ? reactStub : null);
+    const { buildStarGraph, StarGraph } = ex.__internals;
+
+    const empty = buildStarGraph({ facts: [], cognition: [], pledges: [] });
+    assert.equal(empty.demo, true, '空账本应返回 demo 图');
+    assert.ok(empty.nodes.length > 0 && empty.edges.length > 0, 'demo 图不能是空的');
+    const real = buildStarGraph({
+        facts: [{ entity: '架构', key: '缓存', value: 'Redis', turn: 2 }],
+        cognition: [{ subject: 'agent', verb: 'knows', info: '坑在 Lettuce', turn: 3 }],
+        pledges: [{ id: 'P1', subject: 'agent', action: '补测试', status: 'open', createdTurn: 3 }],
+    });
+    assert.equal(real.demo, false, '有账本数据不应标 demo');
+    assert.deepEqual([...new Set(real.nodes.map((n) => n.kind))].sort(), ['cognition', 'entity', 'fact', 'pledge']);
+
+    // 真渲染：svg 必须画出来，边数 == edges，节点数 == nodes；选中时非邻接元素 dim
+    const flat = (v, out = []) => {
+        if (!v || typeof v !== 'object') return out;
+        if (Array.isArray(v)) { v.forEach((x) => flat(x, out)); return out; }
+        if (v.props) out.push(v);
+        (v.kids ?? []).forEach((x) => flat(x, out));
+        return out;
+    };
+    const view = StarGraph({ graph: real, active: real.nodes[0] });
+    const els = flat(view);
+    assert.ok(els.some((n) => n.props.className === 'tc-star-svg'), 'svg 未渲染');
+    assert.equal(els.filter((n) => n.type === 'line').length, real.edges.length, '边数对不上');
+    assert.equal(els.filter((n) => n.type === 'g' && String(n.props.className).includes('tc-node')).length, real.nodes.length, '节点数对不上');
+    assert.ok(els.some((n) => String(n.props.className ?? '').includes('dim')), '选中节点后应有 dim 元素');
+});
+
 test('writeJson / fail 基元', () => {
     const res = mockRes();
     writeJson(res, 200, { ok: true, value: 1 });
