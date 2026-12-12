@@ -1,14 +1,27 @@
-<p align="center"><img src="docs/logo.png" width="160" alt="太初 Taichu logo"></p>
+<p align="center"><img src="docs/logo-banner.png" alt="太初 Taichu — append-only world-model ledger" width="560"></p>
 
-# 太初 Taichu — taichu-memory
+<h1 align="center">太初 Taichu — taichu-memory</h1>
 
-**中文** | [English](#english-taichu--taichu-memory)
+<p align="center"><b>别人存的是说过的话，太初存的是世界的状态。</b></p>
 
-append-only 的**时点世界模型账本**：谁在第 N 轮以为世界是什么样、欠着什么账、状态如何演化。
+<p align="center">零模型可判定 · 写入须证据 · 时点可重放</p>
 
-> 别人存的是说过的话，太初存的是世界的状态。
+<p align="center">
+  <a href="https://www.npmjs.com/package/taichu-memory"><img src="https://img.shields.io/npm/v/taichu-memory?color=C3272B" alt="npm version"></a>
+  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-47%2F47_passing-brightgreen" alt="tests"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/taichu-memory" alt="license"></a>
+  <img src="https://img.shields.io/node/v/taichu-memory" alt="node version">
+</p>
 
-零模型可判定、写入须证据、时点可重放。纯函数、零依赖、零 io——持久化由调用方决定（JSON / SQLite / 任意存储）。
+<p align="center">
+  <a href="#太初-taichu--taichu-memory">简体中文</a> · <a href="#english-taichu--taichu-memory">English</a> · <a href="#用法">用法</a> · <a href="#dsh-插件壳即装即用">DSH 插件</a> · <a href="#评测随包发布">评测</a>
+</p>
+
+<p align="center">如果它帮你挡住过一次「模型张嘴就编」，点个 ⭐ 让更多 agent 作者看见：<a href="https://github.com/huangziyuan-general/taichu-memory">github.com/huangziyuan-general/taichu-memory</a></p>
+
+---
+
+append-only 的**时点世界模型账本**：谁在第 N 轮以为世界是什么样、欠着什么账、状态如何演化。纯函数、零依赖、零 io——持久化由调用方决定（JSON / SQLite / 任意存储）。
 
 ## 三本账
 
@@ -150,11 +163,11 @@ embedding opt-in 同样在插件配置里：`embeddingEnabled: true` + `embeddin
 
 # English Taichu — taichu-memory
 
-**[中文](#太初-taichu--taichu-memory)** | English
-
-An append-only **point-in-time world-model ledger**: who believed the world looked like what at turn N, what debts are owed, and how state has evolved.
+**[简体中文](#太初-taichu--taichu-memory)** | English
 
 > Others store what was said. Taichu stores the state of the world.
+
+An append-only **point-in-time world-model ledger**: who believed the world looked like what at turn N, what debts are owed, and how state has evolved.
 
 Zero-model judgeable, evidence-gated writes, point-in-time replayable. Pure functions, zero dependencies, zero io — persistence is the caller's call (JSON / SQLite / any store).
 
