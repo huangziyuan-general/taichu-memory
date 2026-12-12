@@ -255,7 +255,22 @@ test('client.js 记忆星图：空账本 demo 图 + 真实账本建图 + 选中�
     assert.equal(real.demo, false, '有账本数据不应标 demo');
     assert.deepEqual([...new Set(real.nodes.map((n) => n.kind))].sort(), ['cognition', 'entity', 'fact', 'pledge']);
 
-    // 真渲染：svg 必须画出来，边数 == edges，节点数 == nodes；选中时非邻接元素 dim
+    // 力导向：每个节点必须有 x,y 坐标，且确定性（同输入两次建图坐标一致）
+    assert.ok(real.nodes.every((n) => Number.isFinite(n.x) && Number.isFinite(n.y)), '力导向未写回坐标');
+    const again = buildStarGraph({
+        facts: [{ entity: '架构', key: '缓存', value: 'Redis', turn: 2 }],
+        cognition: [{ subject: 'agent', verb: 'knows', info: '坑在 Lettuce', turn: 3 }],
+        pledges: [{ id: 'P1', subject: 'agent', action: '补测试', status: 'open', createdTurn: 3 }],
+    });
+    assert.deepEqual(real.nodes.map((n) => [n.id, Math.round(n.x), Math.round(n.y)]),
+        again.nodes.map((n) => [n.id, Math.round(n.x), Math.round(n.y)]), '力导向布局不确定（同输入坐标漂移）');
+    // 贝塞尔曲线边：每条边预计算 curve，且落在合理范围
+    assert.ok(real.edges.every((e) => Number.isFinite(e.curve) && Math.abs(e.curve) <= 26), '边弧度未计算');
+    // 违背承诺：节点标 broken、类别映射为 broken 红色
+    const brokenReal = buildStarGraph({ facts: [], cognition: [], pledges: [{ id: 'P9', subject: 'x', action: '违约', status: 'broken', createdTurn: 1 }] });
+    assert.ok(brokenReal.nodes.some((n) => n.kind === 'pledge' && n.broken === true), '违背承诺节点未标 broken');
+
+    // 真渲染：svg 必须画出来，边(path)数 == edges，节点数 == nodes；选中时非邻接元素 dim
     const flat = (v, out = []) => {
         if (!v || typeof v !== 'object') return out;
         if (Array.isArray(v)) { v.forEach((x) => flat(x, out)); return out; }
@@ -266,7 +281,8 @@ test('client.js 记忆星图：空账本 demo 图 + 真实账本建图 + 选中�
     const view = StarGraph({ graph: real, active: real.nodes[0] });
     const els = flat(view);
     assert.ok(els.some((n) => n.props.className === 'tc-star-svg'), 'svg 未渲染');
-    assert.equal(els.filter((n) => n.type === 'line').length, real.edges.length, '边数对不上');
+    assert.equal(els.filter((n) => n.type === 'path').length, real.edges.length, '曲线边数对不上');
+    assert.ok(els.filter((n) => n.type === 'path').every((p) => String(p.props.d).includes(' Q')), '边不是二次贝塞尔曲线');
     assert.equal(els.filter((n) => n.type === 'g' && String(n.props.className).includes('tc-node')).length, real.nodes.length, '节点数对不上');
     assert.ok(els.some((n) => String(n.props.className ?? '').includes('dim')), '选中节点后应有 dim 元素');
 });
