@@ -179,25 +179,27 @@ test('client.js factory 执行 + apply 装配（stub React / 宿主 ctx）', asy
         if (name === 'react') return reactStub;
         throw new Error(`宿主模块表外的东西：${name}`);
     });
-    assert.deepEqual(exports.inject, ['slots', 'sidebarRightTabs', 'sidebarRight', 'sessions']);
+    assert.deepEqual(exports.inject, ['slots']);
 
-    // mock 宿主 ctx：effect 立即执行；tabs/slots/sidebarRight 记录调用
+    // mock 宿主 ctx：effect 立即执行；记录 slot inject / register 调用
     const registered = [];
     const ctx = {
         effect(fn) { fn(); return () => {}; },
-        sidebarRightTabs: { register: (def) => registered.push(def) },
-        slots: { inject: (...args) => registered.push(['slot', ...args]), register: (o) => o },
-        sidebarRight: { openTab: (kind) => registered.push(['open', kind]) },
+        slots: {
+            inject: (slot, fn) => { registered.push(['inject', slot]); fn(); },
+            register: (o, component) => { registered.push([o.name, o]); return () => {}; },
+        },
     };
     exports.apply(ctx);
-    const tabDef = registered.find((x) => x && x.id === 'taichu-memory');
-    assert.ok(tabDef, 'tab 类型未注册');
-    assert.equal(tabDef.kind, 'taichu-memory');
-    assert.ok(registered.some((x) => Array.isArray(x) && x[0] === 'slot'), '内容 seat 未注册');
-
-    // 自动打开：panel-config fetch（相对 URL 在 node 里必失败 → 兜底 true → openTab 重试成功）
-    await new Promise((r) => setTimeout(r, 700));
-    assert.ok(registered.some((x) => Array.isArray(x) && x[0] === 'open' && x[1] === 'taichu-memory'), '自动打开未发生');
+    // 左侧导航项（sidebar.panellist 用 id dispatch）与主区面板（main 用 key 接收）必须同 ID
+    const icon = registered.find((x) => Array.isArray(x) && x[0] === 'sidebar.panellist');
+    const main = registered.find((x) => Array.isArray(x) && x[0] === 'main');
+    assert.ok(icon, '左栏图标未注册');
+    assert.ok(main, '主区面板未注册');
+    assert.equal(icon[1].id, 'taichu-memory');
+    assert.equal(main[1].key, 'taichu-memory');
+    assert.ok(registered.some((x) => Array.isArray(x) && x[0] === 'inject' && x[1] === 'sidebar.panellist'));
+    assert.ok(registered.some((x) => Array.isArray(x) && x[0] === 'inject' && x[1] === 'main'));
 });
 
 test('writeJson / fail 基元', () => {
