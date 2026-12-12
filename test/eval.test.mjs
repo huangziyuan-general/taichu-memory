@@ -167,3 +167,94 @@ test('端到端：chunkFullTexts 对缺块条目丢弃、顺序保持', async ()
     assert.equal(full.length, hits.length);
     assert.match(full[0].text, /唯一一块/);
 });
+
+// ── expectSession：跨 session 隔离诊断 ─────────────────────────────────────
+
+test('gradeCase：expectSession 命中——召回里有期望 session 的块', () => {
+    const recalled = [
+        { source: 's2', anchor: 4, text: 'partition 数和吞吐上限是强相关的' },
+        { source: 's3', anchor: 1, text: '另一块内容' },
+    ];
+    const g = gradeCase({
+        quotes: ['partition 数和吞吐上限是强相关的'],
+        expectAnchor: 4,
+        expectSession: 's2',
+        recalled,
+    });
+    assert.equal(g.pass, true);
+    assert.equal(g.sessionHit, true);
+});
+
+test('gradeCase：expectSession 未命中——召回里没有任何块来自期望 session', () => {
+    const recalled = [
+        { source: 's3', anchor: 1, text: 'Kafka 进 ClickHouse 走物化视图' },
+    ];
+    const g = gradeCase({
+        quotes: ['Kafka 进 ClickHouse 走物化视图'],
+        expectAnchor: 1,
+        expectSession: 's2',
+        recalled,
+    });
+    // 引文全中但 session 不对 → pass=true（引文在），sessionHit=false（诊断）
+    assert.equal(g.pass, true);
+    assert.equal(g.sessionHit, false);
+});
+
+test('gradeCase：expectSession 为 null 不诊断 session', () => {
+    const recalled = [{ source: 's1', anchor: 1, text: '至少五个字的引文在这里' }];
+    const g = gradeCase({ quotes: ['至少五个字的引文'], expectSession: null, recalled });
+    assert.equal(g.sessionHit, null);
+});
+
+test('scoreSuite：sessionMisses 收集跨 session 泄漏题', () => {
+    const s = scoreSuite([
+        { item: { id: 'a', expectSession: 's2' }, grade: { pass: true, quoteHits: 1, quoteTotal: 1, sessionHit: true } },
+        { item: { id: 'b', expectSession: 's2' }, grade: { pass: true, quoteHits: 1, quoteTotal: 1, sessionHit: false } },
+    ]);
+    assert.deepEqual(s.sessionMisses, ['b']);
+});
+
+test('validateSuite：expectSession 类型校验', () => {
+    const corpusDocs = [{ source: 's1', anchor: 1, text: '至少五个字的引文内容' }];
+    const bad = validateSuite({
+        cases: [{ id: 'x', q: '查', expectAnchor: 1, expectSession: 42, expectQuotes: ['至少五个字的引文内容'] }],
+    }, corpusDocs);
+    assert.equal(bad.ok, false);
+    assert.match(bad.errors.join('\n'), /expectSession/);
+});
+
+// ── 端到端：跨 session 题集全链路 ──────────────────────────────────────────
+
+test('端到端：cross-session fixtures 语料 → 索引 → 题集自检 → 逐题判分 → 出分', async () => {
+    const corpusPath = new URL('./fixtures/eval/cross-session/corpus.json', import.meta.url);
+    const suitePath = new URL('./fixtures/eval/cross-session/suite.json', import.meta.url);
+    const corpus = JSON.parse(readFileSync(corpusPath, 'utf8'));
+    const suite = JSON.parse(readFileSync(suitePath, 'utf8'));
+
+    const check = validateSuite(suite, corpus.docs);
+    assert.equal(check.ok, true, `跨 session 题集自检未通过：${check.errors.join('；')}`);
+
+    const opened = await openIndex(':memory:');
+    assert.equal(opened.ok, true);
+    const db = opened.db;
+    upsertChunks(db, corpus.docs);
+
+    const graded = [];
+    for (const item of suite.cases) {
+        const hits = searchChunks(db, item.q, { limit: 8, upTo: item.upto ?? null });
+        const full = chunkFullTexts(db, hits);
+        graded.push({
+            item,
+            grade: gradeCase({
+                quotes: item.expectQuotes,
+                expectAnchor: item.expectAnchor,
+                expectSession: item.expectSession ?? null,
+                recalled: full,
+            }),
+        });
+    }
+    const scored = scoreSuite(graded);
+    assert.equal(scored.total, suite.cases.length);
+    // 跨 session 题集基线：8 题至少 5 题过（允许个别词法盲区）
+    assert.ok(scored.passed >= 5, `跨 session 基线 ${scored.passed}/${scored.total}——低于 5/8 说明检索或语料有问题`);
+});

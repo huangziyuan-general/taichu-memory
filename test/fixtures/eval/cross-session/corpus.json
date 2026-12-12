@@ -1,0 +1,17 @@
+{
+  "note": "跨 session 评测语料：3 个 session（s1/s2/s3），各 4-6 块。source 即 session 标识；anchor 是 session 内轮次。设计意图：(1) 查询词与答案词不在同一 session；(2) 认知转变跨 session 可追踪；(3) upTo 闸门跨 session 时点。",
+  "docs": [
+    { "source": "s1", "anchor": 1, "seq": 0, "label": "需求-数据源", "text": "第一个 session 里用户说，数据源接的是 Kafka 集群，每天写入两千万条日志，峰值 QPS 四十万。" },
+    { "source": "s1", "anchor": 2, "seq": 0, "label": "约定-输出格式", "text": "输出统一走 Parquet 列存，分区键用日期加业务线，压缩算法选 zstd，块大小五百一十二 KB。" },
+    { "source": "s1", "anchor": 3, "seq": 0, "label": "事件-首次故障", "text": "上线第一周 Kafka 消费组 rebalance 频繁，每次 rebalance 丢一批在途消息，补了幂等去重之后才稳住。" },
+    { "source": "s1", "anchor": 4, "seq": 0, "label": "承诺-迁移", "text": "答应老李下个月前把 Kafka 消费端迁到新的框架，迁移期间双写不停服。" },
+    { "source": "s2", "anchor": 1, "seq": 0, "label": "认知-缺口", "text": "第二个 session 里我问运维组的值班同学，Kafka 集群的 partition 数怎么定的，对方答不上来，说当时是默认值没改过。" },
+    { "source": "s2", "anchor": 2, "seq": 0, "label": "决策-扩容", "text": "拍板把 partition 从默认三十二扩到一百二十八，扩容窗口选在业务低峰凌晨三点到五点。" },
+    { "source": "s2", "anchor": 3, "seq": 0, "label": "事件-扩容完成", "text": "凌晨三点扩完 partition，五点前全部 consumer 重新 balance 完毕，延迟从平均八毫秒回落到两毫秒。" },
+    { "source": "s2", "anchor": 4, "seq": 0, "label": "认知-转变", "text": "扩容之后我才知道原来 partition 数和吞吐上限是强相关的，之前一直以为只是并发度的事。" },
+    { "source": "s3", "anchor": 1, "seq": 0, "label": "需求-新数据源", "text": "第三个 session 用户提了新需求：接一个 ClickHouse 做实时查询层，和 Parquet 离线层互补。" },
+    { "source": "s3", "anchor": 2, "seq": 0, "label": "约定-架构", "text": "架构定了：Kafka 进 ClickHouse 走物化视图，Parquet 走批处理回填，两层数据一致性靠对账任务保证。" },
+    { "source": "s3", "anchor": 3, "seq": 0, "label": "承诺-交付", "text": "我答应老李两周之内把 ClickHouse 物化视图的建表脚本和回填任务都提上去。" },
+    { "source": "s3", "anchor": 4, "seq": 0, "label": "事件-验收", "text": "物化视图上线第三天，对账任务跑完发现 ClickHouse 和 Parquet 差了三千多条，查下来是时区没对齐，修完之后差异归零。" }
+  ]
+}

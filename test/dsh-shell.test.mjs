@@ -27,7 +27,7 @@ const toolOf = (tools, n) => tools.find((t) => t.name === n);
 const SOURCE = 'session-42';
 const DOC = '用户说：我们生产环境跑在 TKE 集群上，集群版本是 1.28。';
 
-test('装配：name/inject/Config 形状 + 4 工具 + 1 系统提示段', () => {
+test('装配：name/inject/Config 形状 + 5 工具 + 1 系统提示段', () => {
     assert.equal(name, 'taichu-memory');
     assert.deepEqual(inject, ['tools', 'systemPrompt']);
     assert.ok(Config !== undefined && Config !== null); // 宿主内是真 schemastery，库路径是壳
@@ -35,7 +35,7 @@ test('装配：name/inject/Config 形状 + 4 工具 + 1 系统提示段', () => 
     const { ctx, tools, sections } = mockCtx();
     apply(ctx, { root: join(tmpdir(), `taichu-shape-${Date.now()}`) });
     assert.deepEqual(tools.map((t) => t.name).sort(),
-        ['taichu_brief', 'taichu_index', 'taichu_recall', 'taichu_remember']);
+        ['taichu_brief', 'taichu_deliberate', 'taichu_index', 'taichu_recall', 'taichu_remember']);
     assert.equal(sections.length, 1);
     assert.equal(sections[0].name, 'tool:taichu-memory');
 });

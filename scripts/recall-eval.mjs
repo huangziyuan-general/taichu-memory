@@ -76,7 +76,7 @@ for (const item of suite.cases) {
         else hits = hybridSearch(db, item.q, eq.vectors[0], { limit, minHitRatio, upTo: item.upto ?? null, minSim });
     }
     const full = chunkFullTexts(db, hits); // 红线①：判分用块全文，不用 snippet
-    const grade = gradeCase({ quotes: item.expectQuotes, expectAnchor: item.expectAnchor, recalled: full });
+    const grade = gradeCase({ quotes: item.expectQuotes, expectAnchor: item.expectAnchor, expectSession: item.expectSession ?? null, recalled: full });
     graded.push({ item, grade, hits });
 }
 
@@ -88,14 +88,17 @@ console.log('');
 for (const { item, grade, hits } of graded) {
     const mark = grade.pass ? '✓' : '✗';
     const upto = item.upto != null ? ` upto=${item.upto}` : '';
+    const sess = item.expectSession != null ? ` sess=${item.expectSession}` : '';
     const diag = grade.pass
-        ? `rank=${grade.bestRank}`
+        ? `rank=${grade.bestRank}${grade.sessionHit === false ? ' session未召回' : ''}`
         : `引文 ${grade.quoteHits}/${grade.quoteTotal}${grade.anchorHit === false ? ' 锚未召回' : ''}${hits.length === 0 ? ' 零召回' : ''}`;
-    console.log(`${mark} ${item.id} [${item.category}] ${item.q}${upto}  → ${diag}`);
+    console.log(`${mark} ${item.id} [${item.category}] ${item.q}${upto}${sess}  → ${diag}`);
     if (!grade.pass) {
         for (const pq of grade.perQuote) {
             if (!pq.found) console.log(`    缺引文${pq.short ? '（太短）' : ''}：「${pq.quote}」`);
         }
+    } else if (grade.sessionHit === false) {
+        console.log(`    ⚠ 跨 session 泄漏：期望来自 ${item.expectSession}，召回里没有任何块来自该 session`);
     }
 }
 console.log('');
@@ -104,6 +107,7 @@ for (const [cat, b] of Object.entries(scored.byCategory)) {
     console.log(`  ${cat.padEnd(12)} ${b.passed}/${b.total}（${(b.passRate * 100).toFixed(0)}%）`);
 }
 if (scored.anchorMisses.length > 0) console.log(`跨锚复现（引文全中但期望锚不在召回集）：${scored.anchorMisses.join(', ')}`);
+if (scored.sessionMisses.length > 0) console.log(`跨 session 泄漏（引文全中但期望 session 不在召回集）：${scored.sessionMisses.join(', ')}`);
 
 if (jsonOut) {
     const report = {
@@ -114,8 +118,10 @@ if (jsonOut) {
         scored,
         cases: graded.map(({ item, grade, hits }) => ({
             id: item.id, q: item.q, upto: item.upto ?? null,
+            expectSession: item.expectSession ?? null,
             pass: grade.pass, quoteHits: grade.quoteHits, quoteTotal: grade.quoteTotal,
             anchorHit: grade.anchorHit, bestRank: grade.bestRank,
+            sessionHit: grade.sessionHit ?? null,
             recalled: hits.map((h) => `${h.source}#${h.anchor}:${h.seq}`),
         })),
     };
