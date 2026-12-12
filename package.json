@@ -1,6 +1,6 @@
 {
   "name": "taichu-memory",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "太初 Taichu — append-only 的时点世界模型账本：谁在第 N 轮以为世界是什么样、欠着什么账、状态如何演化。零模型可判定、写入须证据、时点可重放、自带 FTS5 召回与随包评测；DSH 插件壳（taichu_* 四工具）即装即用；embedding 向量召回 opt-in（词法+向量 RRF 混合）。",
   "type": "module",
   "main": "./lib/dsh-entry.js",
