@@ -141,7 +141,8 @@ test('参数纪律：未知字段拒收 / turn 非法拒收 / 坏 JSON 报人话
 
         const rejectsSync = (fn, re) => assert.rejects(async () => fn(), re);
         await rejectsSync(() => remember.execute({ action: 'facts', turn: 1, facts: '[]', bogus: 1 }), /未知字段/);
-        await rejectsSync(() => remember.execute({ action: 'facts', facts: '[]' }), /turn 必填/);
+        // 真 dsh-tools 在 execute 前硬校验必填（missing required property）；垫片路径报「turn 必填」
+        await rejectsSync(() => remember.execute({ action: 'facts', facts: '[]' }), /turn 必填|missing required property/);
         await rejectsSync(() => index.execute({ docs: '{not json' }), /不是合法 JSON/);
         await rejectsSync(() => index.execute({ docs: '{"a":1}' }), /顶层必须是 JSON 数组/);
         const emptyIdx = await remember.execute({ action: 'facts', turn: 1, facts: JSON.stringify([
