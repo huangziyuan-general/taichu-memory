@@ -202,6 +202,39 @@ test('client.js factory 执行 + apply 装配（stub React / 宿主 ctx）', asy
     assert.ok(registered.some((x) => Array.isArray(x) && x[0] === 'inject' && x[1] === 'main'));
 });
 
+test('client.js apiGet：宿主取消请求时给友好文案，不漏底层 abort 串', async () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    const windowStub = { __ModuleLoader__: { load: (def) => { loaded = def; } } };
+    new Function('window', code)(windowStub);
+    const reactStub = { createElement: () => ({}), useState: () => [null, () => {}], useEffect: () => {}, useRef: () => ({ current: null }) };
+    const ex = loaded.factory((name) => name === 'react' ? reactStub : null);
+    const originalFetch = globalThis.fetch;
+    const originalAbortController = globalThis.AbortController;
+    try {
+        // 宿主取消：AbortError 且 reason 非 'timeout'
+        globalThis.AbortController = class {
+            constructor() { this.signal = { reason: null }; }
+            abort(reason) { this.signal.reason = reason; }
+        };
+        globalThis.fetch = () => {
+            const err = new Error('signal is aborted without reason');
+            err.name = 'AbortError';
+            return Promise.reject(err);
+        };
+        await assert.rejects(ex.__internals.apiGet('eval'), /请求被宿主取消.*eval.*重试/);
+        // 超时：reason 标记为 timeout
+        globalThis.fetch = (_url, init) => new Promise((_resolve, reject) => {
+            init.signal.reason = 'timeout';
+            const err = new Error('aborted'); err.name = 'AbortError'; reject(err);
+        });
+        await assert.rejects(ex.__internals.apiGet('overview'), /请求超时.*overview/);
+    } finally {
+        globalThis.fetch = originalFetch;
+        globalThis.AbortController = originalAbortController;
+    }
+});
+
 test('writeJson / fail 基元', () => {
     const res = mockRes();
     writeJson(res, 200, { ok: true, value: 1 });
