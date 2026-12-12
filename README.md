@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" width="160" alt="太初 Taichu logo"></p>
+
 # 太初 Taichu — taichu-memory
 
 **中文** | [English](#english-taichu--taichu-memory)
