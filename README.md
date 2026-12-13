@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/taichu-memory"><img src="https://img.shields.io/npm/v/taichu-memory?color=C3272B" alt="npm version"></a>
-  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-169%2F169_passing-brightgreen" alt="tests"></a>
+  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-170%2F170_passing-brightgreen" alt="tests"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/npm/l/taichu-memory" alt="license"></a>
   <img src="https://img.shields.io/node/v/taichu-memory" alt="node version">
 </p>
@@ -301,14 +301,16 @@ taichu_remember action=feedback  {"feedback":"[{\"source\":\"旧文档\",\"ancho
 - 人侧（CLI）：`npm run candidates -- list` / `accept --ids C1,C2` / `reject --ids C3`（`--root`、`--turn` 可指定；accept 前会重新核验引文，失败保持 pending 不静默写入）；
 - 边界：候选**不参与召回与简报**，确认前对模型不可见——自动化的收益留下，治理底线不动。拒绝（reject）只改候选状态，不碰事实账。
 
-### 会话里自动抽取（v0.10.0）
+### 会话里自动抽取（v0.10.0 起；当前默认口径已放宽到「随口偏好」）
 
-「谁来抽」不再靠模型自觉：用户消息里带「记住 / 以后 / 约定 / 别再 / 一律」这类**指令句**，宿主侧 hook 会确定性抽成候选（零模型、零 token），把该消息原文写进索引（`source=会话:<sessionId>`），逐字过证据闸后进 pending 池。
+「谁来抽」不再靠模型自觉：宿主侧 hook 在每条真人消息上确定性抽取（零模型、零 token），把消息原文写进索引（`source=会话:<sessionId>`），逐字过证据闸后进 pending 池。两种口径：
 
-- 只认真人输入（`source.kind==='user'`），工具注入不触发；
-- 只进**待确认池**：不落账、不进召回、不进简报，用户 `npm run candidates -- accept` 才生效；
-- 触发词不命中、句子太短、疑问句一律不抽——抽不准宁可不抽；
-- 配置：`autoPropose`（默认开）、`autoProposeMaxPerMessage`（默认 2）。
+- `autoProposeScope: 'cue'`（旧口径）：只抽带「记住 / 以后 / 约定 / 别再 / 一律」这类**指令句**；
+- `autoProposeScope: 'broad'`（默认）：额外抽「第一人称 + 情态词」的**随口偏好**——「我习惯用 pnpm 装依赖」「我们部署以后都走 EKS」这类不带「记住」二字的句子也能进来。先捞指令句、再用宽口径补足，指令句不会被偏好挤掉。
+
+两种口径的共同红线不变：只认真人输入（`source.kind==='user'`）、只进**待确认池**（不落账、不进召回、不进简报，`npm run candidates -- accept` 才生效）、疑问句/任务指令句（带工具名、参数、编号步骤）一律不抽。
+
+- 配置：`autoPropose`（默认开）、`autoProposeScope`（默认 `broad`）、`autoProposeMaxPerMessage`（默认 2）。
 
 ## 公开基准适配器（LongMemEval 风格，v0.9.0）
 
