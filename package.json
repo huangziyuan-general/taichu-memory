@@ -1,7 +1,7 @@
 {
   "name": "taichu-memory",
-  "version": "0.6.1",
-  "description": "太初 Taichu — append-only 的时点世界模型账本：谁在第 N 轮以为世界是什么样、欠着什么账、状态如何演化。零模型可判定、写入须证据、时点可重放、自带 FTS5 召回与随包评测；DSH 插件壳（taichu_* 四工具）即装即用；embedding 向量召回 opt-in（词法+向量 RRF 混合）。",
+  "version": "0.11.0",
+  "description": "太初 Taichu — append-only 的时点世界模型账本：谁在第 N 轮以为世界是什么样、欠着什么账、状态如何演化。零模型可判定、写入须证据、时点可重放、自带 FTS5 召回与随包评测；DSH 插件壳（taichu_* 六工具）即装即用，真人消息自动召回注入（hook 级）；撤销/擦除/物理删除三通道留审计（forget + scripts/forget.mjs），推论与技能单独成账，实体图按别名归一、检索反馈驱动重排（含半衰期衰减）；抽取候选池把「自动抽取」与「人确认、证据闸」同时保住（会话指令句确定性自动抽取进 pending，v0.10.0）；embedding 向量召回 opt-in（词法+向量 RRF 混合）；LongMemEval 风格公开基准适配器量检索层。",
   "type": "module",
   "main": "./lib/dsh-entry.js",
   "exports": {
@@ -11,17 +11,33 @@
     "./pledges": "./lib/pledges.js",
     "./recall": "./lib/recall.js",
     "./store": "./lib/store.js",
+    "./clock": "./lib/clock.js",
+    "./revoke": "./lib/revoke.js",
+    "./derivations": "./lib/derivations.js",
+    "./skills": "./lib/skills.js",
+    "./entities": "./lib/entities.js",
+    "./feedback": "./lib/feedback.js",
     "./briefing": "./lib/briefing.js",
     "./eval": "./lib/eval.js",
     "./embedding": "./lib/embedding.js",
     "./evidence-sign": "./lib/evidence-sign.js",
+    "./redact": "./lib/redact.js",
+    "./inject-budget": "./lib/inject-budget.js",
     "./dsh": "./lib/dsh-entry.js",
-    "./client": "./lib/client.js"
+    "./client": "./lib/client.js",
+    "./auto-recall": "./lib/auto-recall.js",
+    "./auto-propose": "./lib/auto-propose.js",
+    "./lossless": "./lib/lossless.js",
+    "./candidates": "./lib/candidates.js",
+    "./longeval": "./lib/longeval.js"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "recall-eval": "node scripts/recall-eval.mjs",
-    "cross-session-eval": "node scripts/recall-eval.mjs --corpus test/fixtures/eval/cross-session/corpus.json --suite test/fixtures/eval/cross-session/suite.json"
+    "cross-session-eval": "node scripts/recall-eval.mjs --corpus test/fixtures/eval/cross-session/corpus.json --suite test/fixtures/eval/cross-session/suite.json",
+    "bench": "node scripts/bench.mjs",
+    "candidates": "node scripts/candidates.mjs",
+    "longeval": "node scripts/longeval.mjs"
   },
   "keywords": [
     "agent-memory",
@@ -50,5 +66,17 @@
     "client": {
       "platform": "web"
     }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.2",
+    "@deepseek-ai/schemastery": ">=3"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": { "optional": true },
+    "@deepseek-ai/schemastery": { "optional": true }
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-tools": "^0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "^3.19.0"
   }
 }

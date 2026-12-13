@@ -22,12 +22,12 @@ function mockCtx() {
 }
 const toolOf = (tools, n) => tools.find((t) => t.name === n);
 
-test('装配：5 工具注册（含 taichu_deliberate）', () => {
+test('装配：6 工具注册（含 taichu_deliberate）', () => {
     const { ctx, tools } = mockCtx();
     apply(ctx, { root: join(tmpdir(), `taichu-del-${Date.now()}`) });
     const names = tools.map((t) => t.name).sort();
     assert.deepEqual(names, [
-        'taichu_brief', 'taichu_deliberate', 'taichu_index', 'taichu_recall', 'taichu_remember',
+        'taichu_brief', 'taichu_deliberate', 'taichu_entities', 'taichu_index', 'taichu_recall', 'taichu_remember',
     ]);
 });
 
@@ -64,7 +64,7 @@ test('deliberate：全链——超期承诺 + 认知盲区 + 依赖断裂 → wa
         await remember.execute({
             action: 'cognition', turn: 1,
             cognition: JSON.stringify([
-                { subject: 'agent', verb: 'doesNotKnow', info: '用户的部署环境' },
+                { subject: 'agent', verb: 'doesNotKnow', info: '用户的部署环境', source: '会话记录' },
             ]),
         });
 
@@ -72,7 +72,7 @@ test('deliberate：全链——超期承诺 + 认知盲区 + 依赖断裂 → wa
         await remember.execute({
             action: 'cognition', turn: 3,
             cognition: JSON.stringify([
-                { subject: 'agent', verb: 'knows', info: '用户的部署环境' },
+                { subject: 'agent', verb: 'knows', info: '用户的部署环境', source: '会话记录' },
             ]),
         });
 
@@ -162,5 +162,9 @@ test('系统提示：含第 6 条纪律（deliberate）', () => {
     apply(ctx, { root: join(tmpdir(), `taichu-del-${Date.now()}`) });
     const text = sections[0]?.text ?? '';
     assert.match(text, /taichu_deliberate/);
-    assert.match(text, /由用户裁决/);
+    assert.match(text, /呈给用户/);
+    // 自主写入纪律：agent 主动落账 + 收尾对账 + 无需用户事前批
+    assert.match(text, /主动落账/);
+    assert.match(text, /收尾对账/);
+    assert.match(text, /事前不需要用户批/);
 });
