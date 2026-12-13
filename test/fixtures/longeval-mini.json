@@ -1,0 +1,52 @@
+[
+  {
+    "question_id": "q1",
+    "question_type": "single-session-user",
+    "question": "部署环境最终定成什么了？",
+    "answer": "EKS",
+    "haystack_session_ids": ["s1", "s2", "s3"],
+    "haystack_sessions": [
+      [{ "role": "user", "content": "先试试 TKE 吧，迁移时间还早。" }, { "role": "assistant", "content": "好，先记录 TKE 作为候选。" }],
+      [{ "role": "user", "content": "团队时区是 UTC+8，报表按这个时区出。" }],
+      [{ "role": "user", "content": "部署环境最终定为 EKS 集群，运维成本更低。" }, { "role": "assistant", "content": "收到，迁移到 EKS。" }]
+    ],
+    "answer_session_ids": ["s3"]
+  },
+  {
+    "question_id": "q2",
+    "question_type": "single-session-user",
+    "question": "团队时区是哪个？",
+    "answer": "UTC+8",
+    "haystack_session_ids": ["s1", "s2"],
+    "haystack_sessions": [
+      [{ "role": "user", "content": "发布窗口定在周四晚上八点。" }],
+      [{ "role": "user", "content": "团队时区是 UTC+8，周报都按这个时间发。" }]
+    ],
+    "answer_session_ids": ["s2"]
+  },
+  {
+    "question_id": "q3",
+    "question_type": "single-session-user",
+    "question": "发布窗口定在周几？",
+    "answer": "周四",
+    "haystack_session_ids": ["s1", "s2"],
+    "haystack_sessions": [
+      [{ "role": "user", "content": "发布窗口定在周四晚上八点，别在周五发。" }],
+      [{ "role": "user", "content": "周五团建记得报名，发布顺序按老流程。" }]
+    ],
+    "answer_session_ids": ["s1"]
+  },
+  {
+    "question_id": "q4",
+    "question_type": "multi-session",
+    "question": "迁移完成后的压测目标是什么？",
+    "answer": "p99 延迟压到 200ms 以内",
+    "haystack_session_ids": ["s1", "s2", "s3"],
+    "haystack_sessions": [
+      [{ "role": "user", "content": "迁移方案先写影子库。" }],
+      [{ "role": "user", "content": "迁移完成后的压测目标是 p99 延迟压到 200ms 以内。" }],
+      [{ "role": "user", "content": "压测脚本用 k6 写，别引入新依赖。" }]
+    ],
+    "answer_session_ids": ["s2"]
+  }
+]

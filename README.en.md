@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/taichu-memory"><img src="https://img.shields.io/npm/v/taichu-memory?color=C3272B" alt="npm version"></a>
-  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-98%2F98_passing-brightgreen" alt="tests"></a>
+  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-159%2F159_passing-brightgreen" alt="tests"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/npm/l/taichu-memory" alt="license"></a>
   <img src="https://img.shields.io/node/v/taichu-memory" alt="node version">
 </p>
@@ -47,7 +47,8 @@ Three shared disciplines (`lib/ledger-core.js`):
 |---|---|
 | `store` | JSON persistence: atomic write (tmp+rename), fail-closed on corruption |
 | `recall` | Retrieval: `node:sqlite` FTS5 + CJK bigram + bm25; `upTo` time-gate; `label` enrichment; optional embedding vector recall (RRF hybrid) |
-| `briefing` | Context briefing: three-ledger view + recall + inference-chain gaps packed within budget; overdue pledges pinned to top |
+| `briefing` | Context briefing: three-ledger view + derivations + skills + recall + inference-chain gaps packed within budget; overdue pledges pinned to top |
+| `revoke` | Forget channel: revoke / redact / purge, every action audited in `revocations.json`; deletion is user-initiated only (`scripts/forget.mjs` for humans) |
 | `eval` | Eval kernel: pure functions for case-authoring / zero-model grading (`gradeCase` / `validateSuite` / `scoreSuite` / `verifyInferenceChain`); cross-session eval |
 | `evidence-sign` | Ed25519 evidence signing (opt-in): auto-sign on write, verify on read; default off |
 | `dsh-entry` | DSH host plugin shell: 5 `taichu_*` tools + resident memory-discipline prompt |
@@ -178,9 +179,10 @@ Mounts 5 tools + a resident memory-discipline prompt:
 | Tool | Responsibility |
 |---|---|
 | `taichu_index` | Put source text chunks into the recall index |
-| `taichu_remember` | facts / cognition / pledge_setup / pledge_settle — every fact must carry source+quote; `asserted` disabled by default |
+| `taichu_remember` | Nine actions: facts / cognition / pledge_setup / pledge_settle / **derive** / **skill** / **alias** / **feedback** / **forget** — every fact must carry source+quote; every cognition must carry source; `asserted` disabled by default |
 | `taichu_recall` | Retrieval + `upto` time gate; citations carry provenance `source#anchor:seq` |
 | `taichu_brief` | Context briefing: world state + beliefs + debts + inference gaps + optional recall |
+| `taichu_entities` | Entity graph (derived view): alias-merged nodes, evidence-anchored edges, as-of by `turn` |
 | `taichu_deliberate` | Pre-action gate: overdue pledges / broken dependencies / cognition gaps; read-only; user adjudicates when warnings are non-empty |
 
 ### Web Panel (v0.5.0+, on by default)
@@ -197,11 +199,26 @@ A "☰ Taichu" tab in the web-profile right sidebar, five read-only views:
 
 The node half is a **purely read-only** REST API under `/api/taichu/*` (zero endpoints write ledgers), guarded by three gates: Host allowlist (loopback) + Origin check + fence header. When the `webServer` service is absent (standalone MCP mode) the panel silently degrades and the tools still mount. The client is a hand-written classic script (React from the host module table) — **zero build step, zero dependencies**.
 
+## Auto-recall, Candidate Pool, Public Benchmark (v0.9.0+)
+
+**Auto-propose (v0.10.0)**: dictation-shaped user messages (`记住/以后/约定/别再/一律`…) are deterministically turned into candidate-pool rows by a host hook (zero model, zero tokens), verbatim-checked against the indexed message, and kept *pending* until the user runs `npm run candidates -- accept`.
+
+- **Auto-recall (hook-level)**: a real user message triggers one retrieval and injects a budgeted, sourced section through the host's `system-prompt/assemble` contexts — never rewriting the conversation structure; tool-injected messages don't trigger it; failures degrade to "no injection".
+- **Candidate pool**: model-extracted facts/aliases go through a verbatim evidence gate into a pending pool that is invisible to recall and briefing until the user accepts via `npm run candidates -- list|accept|reject` (accept re-verifies the quote).
+- **LongMemEval-style adapter**: `npm run longeval -- --data dataset.json` reports session-level recall@k / MRR on the official LongMemEval fields — retrieval layer only, not end-to-end QA.
+
+## Lossless Output & Host Loading (v0.11.0)
+
+- **Tool output must be lossless JSON**: the host snapshots tool return values, and `-0` / `NaN` / `undefined` make the whole call fail with `invalid output`. Real incident: SQLite `bm25()` returns `-0` for zero-score docs (`JSON.stringify(-0) === '0'`), which killed `taichu_recall`. Every tool now passes through `toLosslessJson` at the boundary.
+- **Host peers must resolve**: if `@deepseek-ai/schemastery` / `@deepseek-ai/dsh-tools` cannot be resolved, the plugin falls back to a shim `z`, the host fails evaluating `Config` (`... reading 'validate'`), and the **whole plugin never loads** — `taichu_*` tools vanish and `/api/taichu` 404s. Install them as devDependencies aligned with your DSH version (declared as optional peers).
+- Diagnose with `<root>/plugin-boot.json` (mount stages `apply-start → tools-registered → web-queued → web-registered`).
+
 ## Eval
 
 ```bash
 npm run recall-eval            # single-session (11 cases, baseline 10/11)
 npm run cross-session-eval     # cross-session (8 cases, baseline 6/8)
+npm run bench                  # long-horizon replay: 300 turns, 20 as-of/revoke/derive/brief checks, 0 model calls (~0.3s)
 ```
 
 Zero-model grading: author cases → retrieve → normalized quote-containment → score. Three red lines:

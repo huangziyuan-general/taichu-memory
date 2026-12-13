@@ -35,7 +35,7 @@ test('装配：name/inject/Config 形状 + 5 工具 + 1 系统提示段', () => 
     const { ctx, tools, sections } = mockCtx();
     apply(ctx, { root: join(tmpdir(), `taichu-shape-${Date.now()}`) });
     assert.deepEqual(tools.map((t) => t.name).sort(),
-        ['taichu_brief', 'taichu_deliberate', 'taichu_index', 'taichu_recall', 'taichu_remember']);
+        ['taichu_brief', 'taichu_deliberate', 'taichu_entities', 'taichu_index', 'taichu_recall', 'taichu_remember']);
     assert.equal(sections.length, 1);
     assert.equal(sections[0].name, 'tool:taichu-memory');
 });
@@ -93,10 +93,10 @@ test('全链路：index → facts 证据闸 → 冲突闸 → 认知 → 承诺 
 
         // ④ 认知转变：doesNotKnow → knows 顶掉
         await remember.execute({ action: 'cognition', turn: 6, cognition: JSON.stringify([
-            { subject: 'agent', verb: 'doesNotKnow', info: '用户的发布节奏' },
+            { subject: 'agent', verb: 'doesNotKnow', info: '用户的发布节奏', source: '会话记录' },
         ]) });
         await remember.execute({ action: 'cognition', turn: 9, cognition: JSON.stringify([
-            { subject: 'agent', verb: 'knows', info: '用户的发布节奏' },
+            { subject: 'agent', verb: 'knows', info: '用户的发布节奏', source: '会话记录' },
         ]) });
 
         // ⑤ 承诺：立约 → 超期 → 结算

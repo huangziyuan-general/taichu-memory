@@ -107,6 +107,19 @@ test('web 全链路：overview / ledger / factsat / pledges / recall / eval / pa
         assert.equal(v.index.mode, 'lexical');
         assert.equal(v.root, root);
 
+        // revocations：撤销日志端点（空账本也必须有形状）
+        const rv = await get('revocations');
+        assert.equal(rv.body.ok, true);
+        assert.equal(Array.isArray(rv.body.value.rows), true);
+        assert.equal(typeof rv.body.value.summary.total, 'number');
+        assert.ok(v.ledgers.revocations && Number.isInteger(v.ledgers.revocations.total));
+
+        // entities：实体图（别名归一 + 共现边）
+        const en = await get('entities');
+        assert.equal(en.body.ok, true);
+        assert.ok(en.body.value.nodes.some((n) => n.id === '用户' && n.facts >= 1));
+        assert.equal(typeof en.body.value.stats.entities, 'number');
+
         // ledger：关键词过滤
         const lg = await get('ledger', { q: '部署环境' });
         assert.equal(lg.body.value.facts.length, 1);
@@ -285,6 +298,100 @@ test('client.js 记忆星图：空账本 demo 图 + 真实账本建图 + 选中�
     assert.ok(els.filter((n) => n.type === 'path').every((p) => String(p.props.d).includes(' Q')), '边不是二次贝塞尔曲线');
     assert.equal(els.filter((n) => n.type === 'g' && String(n.props.className).includes('tc-node')).length, real.nodes.length, '节点数对不上');
     assert.ok(els.some((n) => String(n.props.className ?? '').includes('dim')), '选中节点后应有 dim 元素');
+});
+
+test('client.js 实体图：别名进标签 + 边按事实/推论着色 + as-of 轮号 + 空回落 demo', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    const windowStub = { __ModuleLoader__: { load: (def) => { loaded = def; } } };
+    new Function('window', code)(windowStub);
+    const reactStub = { createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }), useState: () => [null, () => {}], useEffect: () => {}, useRef: () => ({ current: null }) };
+    const ex = loaded.factory((name) => name === 'react' ? reactStub : null);
+    const { buildEntityGraph } = ex.__internals;
+
+    const payload = {
+        nodes: [
+            { id: '用户', facts: 2, cognition: 1, pledges: 1, derivations: 0, aliases: ['user'], firstTurn: 2, lastTurn: 9, total: 4 },
+            { id: '项目', facts: 1, cognition: 0, pledges: 0, derivations: 1, aliases: [], firstTurn: 3, lastTurn: 3, total: 2 },
+        ],
+        edges: [
+            { a: '用户', b: '项目', weight: 1, kinds: ['fact'], lastTurn: 4 },
+            { a: '用户', b: '项目', weight: 1, kinds: ['derivation'], lastTurn: 9 },
+        ],
+        stats: { entities: 2, edges: 2, turn: 9 },
+    };
+    const g = buildEntityGraph(payload);
+    assert.equal(g.demo, false);
+    assert.equal(g.turn, 9);
+    assert.equal(g.nodes.length, 2);
+    assert.equal(g.edges.length, 2);
+    const u = g.nodes.find((n) => n.id === 'e:用户');
+    assert.ok(u.label.includes('user'), '别名应进节点标签');
+    assert.equal(u.counts.facts, 2);
+    assert.deepEqual(g.edges.map((e) => e.kind).sort(), ['derivation', 'fact']);
+    assert.deepEqual(g.legend.map((l) => l.cls), ['entity', 'fact', 'derivation']);
+    // 空 payload 回落 demo，且不 pretend 真实图
+    const empty = buildEntityGraph(null);
+    assert.equal(empty.demo, true);
+    assert.ok(empty.nodes.length > 0);
+});
+
+test('client.js 星图 tab 装配：切到 star 渲染实体图（含 as-of 输入与图例）', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    const windowStub = { __ModuleLoader__: { load: (def) => { loaded = def; } } };
+    new Function('window', code)(windowStub);
+    let stateIdx = 0;
+    const states = ['star', null, null, null, null, null, null, null, null, null, 'force', null, null];
+    const reactStub = {
+        createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
+        useState: () => [states[stateIdx++], () => {}],
+        useEffect: () => {},
+        useRef: () => ({ current: null }),
+    };
+    const ex = loaded.factory((name) => name === 'react' ? reactStub : null);
+    const { TaichuPanel } = ex.__internals;
+    const flat = (v, out = []) => {
+        if (!v || typeof v !== 'object') return out;
+        if (Array.isArray(v)) { v.forEach((x) => flat(x, out)); return out; }
+        if (v.props) out.push(v);
+        (v.kids ?? []).forEach((x) => flat(x, out));
+        return out;
+    };
+    const view = TaichuPanel();
+    const els = flat(view);
+    assert.ok(els.some((n) => n.props && n.props['data-in'] === 'star-turn'), '缺 as-of 轮号输入');
+    assert.ok(els.some((n) => n.props && n.props['data-action'] === 'star-asof'), '缺回放按钮');
+    const starEl = els.find((n) => typeof n.type === 'function' && n.type.name === 'StarGraph');
+    assert.ok(starEl, '缺 StarGraph 元素');
+    assert.equal(starEl.props.graph.demo, true, '空实体数据应回落 demo 图');
+    assert.deepEqual(starEl.props.graph.legend.map((l) => l.cls), ['entity']);
+});
+
+// 网格布局：确定性 + 与力导向结果不同（dsh-mnemon「均匀重置」等价物）
+test('client.js 记忆星图网格布局：确定性 + 与力导向不同', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    const windowStub = { __ModuleLoader__: { load: (def) => { loaded = def; } } };
+    new Function('window', code)(windowStub);
+    const reactStub = { createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }), useState: () => [null, () => {}], useEffect: () => {}, useRef: () => ({ current: null }) };
+    const ex = loaded.factory((name) => name === 'react' ? reactStub : null);
+    const { buildStarGraph } = ex.__internals;
+    const ledger = {
+        facts: [{ entity: '架构', key: '缓存', value: 'Redis', turn: 2 }],
+        cognition: [{ subject: 'agent', verb: 'knows', info: '坑在 Lettuce', turn: 3 }],
+        pledges: [{ id: 'P1', subject: 'agent', action: '补测试', status: 'open', createdTurn: 3 }],
+    };
+    const g1 = buildStarGraph(ledger, 'grid');
+    const g2 = buildStarGraph(ledger, 'grid');
+    assert.deepEqual(g1.nodes.map((n) => [n.id, Math.round(n.x), Math.round(n.y)]),
+        g2.nodes.map((n) => [n.id, Math.round(n.x), Math.round(n.y)]), '网格布局不确定');
+    assert.ok(g1.nodes.every((n) => Number.isFinite(n.x) && Number.isFinite(n.y)), '网格未写回坐标');
+    const gf = buildStarGraph(ledger, 'force');
+    const same = gf.nodes.length === g1.nodes.length && gf.nodes.every((n, i) =>
+        Math.abs(n.x - g1.nodes[i].x) < 2 && Math.abs(n.y - g1.nodes[i].y) < 2);
+    assert.equal(same, false, '网格布局应与力导向结果不同');
+    assert.ok(g1.edges.every((e) => Number.isFinite(e.curve)), '网格布局边弧度未计算');
 });
 
 test('writeJson / fail 基元', () => {
