@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-    buildProposals, looksMemoryWorthy, inferEntity, inferKey,
+    buildProposals, looksMemoryWorthy, looksDurableStatement, inferEntity, inferKey,
     stripCue, splitSentences, AutoProposeState, AUTO_PROPOSE_SOURCE,
 } from '../lib/auto-propose.js';
 import { apply } from '../lib/dsh-entry.js';
@@ -106,4 +106,27 @@ test('hook：user/message 触发抽取，候选落 pending 池且带证据引用
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
+});
+test('宽口径（scope=broad）：随口偏好也捞，但仍然只进候选池', () => {
+    assert.equal(looksDurableStatement('我习惯用 pnpm 装依赖'), true);
+    assert.equal(looksDurableStatement('我们的部署以后都走 EKS'), true);
+    assert.equal(looksDurableStatement('我该怎么办？'), false);          // 疑问句
+    assert.equal(looksDurableStatement('我帮你跑一下测试'), false);       // 没有情态词
+    assert.equal(looksDurableStatement('① 调用 taichu_index 我决定以后再说'), false); // 任务指令
+    assert.equal(looksDurableStatement('我'), false);                    // 太短
+
+    // cue 句优先于宽口径句：一条消息里两者都在时，指令句不能被偏好挤掉
+    const props = buildProposals('我习惯用 pnpm 装依赖。记住：部署环境用 EKS。', { scope: 'broad', max: 2 });
+    assert.equal(props.length, 2);
+    assert.equal(props[0].quote, '记住：部署环境用 EKS');
+    assert.equal(props[1].quote, '我习惯用 pnpm 装依赖');
+
+    // 默认 cue 口径不捞纯偏好
+    assert.equal(buildProposals('我习惯用 pnpm 装依赖。').length, 0);
+    assert.equal(buildProposals('我习惯用 pnpm 装依赖。', { scope: 'broad' }).length, 1);
+
+    // State 透传 scope
+    const st = new AutoProposeState({ scope: 'broad' });
+    const message = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '我习惯用 pnpm 装依赖' }] };
+    assert.equal(st.forMessage('s1', message).length, 1);
 });
