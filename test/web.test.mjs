@@ -69,7 +69,20 @@ async function withServer(t, fn) {
         const res = await fetch(`${base}${PREFIX}?${q}`, { headers: finalHeaders });
         return { status: res.status, body: await res.json() };
     };
-    return fn(get, root);
+    const req = async (method, action, { payload = {}, headers = {} } = {}) => {
+        const finalHeaders = headers.noFence === true
+            ? {}
+            : { [FENCE_HEADER]: FENCE, 'content-type': 'application/json', ...headers };
+        delete finalHeaders.noFence;
+        const res = await fetch(`${base}${PREFIX}?action=${encodeURIComponent(action)}`, {
+            method,
+            headers: finalHeaders,
+            body: method === 'GET' ? undefined : JSON.stringify(payload),
+        });
+        return { status: res.status, body: await res.json() };
+    };
+    const post = (action, payload = {}, opts = {}) => req('POST', action, { payload, ...opts });
+    return fn(get, root, post, req);
 }
 
 async function seedLedgers(root) {
@@ -159,6 +172,76 @@ test('web 全链路：overview / ledger / factsat / pledges / recall / eval / pa
         const nf = await get('nope');
         assert.equal(nf.status, 404);
         assert.match(nf.body.error.message, /overview\/ledger/);
+    });
+});
+
+// ── 面板写面：候选确认（唯一 POST 端点）──────────────────────────────────────
+
+test('candidates 写面：采纳过证据闸 / 伪证据 409 / 拒绝 / 缺 fence 403 / 非 POST 405', async (t) => {
+    await withServer(t, async (get, root, post, req) => {
+        seedLedgers(root);
+        writeFileSync(join(root, 'candidates.json'), JSON.stringify([
+            {
+                rowId: 'C2-0', kind: 'fact', status: 'pending', createdTurn: 2, ts: 't2',
+                evidence: { source: 's1', quote: '迁移方案定了用 DTS 同步' },
+                entity: '用户', key: '迁移工具', value: 'DTS', note: '',
+            },
+            {
+                rowId: 'C2-1', kind: 'fact', status: 'pending', createdTurn: 2, ts: 't2',
+                evidence: { source: 's1', quote: '这句原文里根本没有' },
+                entity: '用户', key: '假事实', value: 'X', note: '',
+            },
+        ]));
+
+        // 列表：pending + 计数
+        const list = await get('candidates');
+        assert.equal(list.body.ok, true);
+        assert.equal(list.body.value.pending.length, 2);
+        assert.equal(list.body.value.summary.pending, 2);
+
+        // 采纳：过逐字证据闸 → 事实落账（带时钟打点）
+        const acc = await post('candidates', { id: 'C2-0', action: 'accept' });
+        assert.equal(acc.body.ok, true);
+        assert.equal(acc.body.value.applied.kind, 'fact');
+        assert.match(acc.body.value.applied.row.rowId, /^F\d+-\d+$/);
+        const factsOnDisk = JSON.parse(readFileSync(join(root, 'facts.json'), 'utf8'));
+        assert.equal(factsOnDisk.length, 3);
+        assert.ok(factsOnDisk.some((f) => f.key === '迁移工具' && f.value === 'DTS'));
+
+        // 伪证据：409，且账本不变（fail-closed）
+        const bad = await post('candidates', { id: 'C2-1', action: 'accept' });
+        assert.equal(bad.status, 409);
+        assert.match(bad.body.error.message, /证据/);
+        assert.equal(JSON.parse(readFileSync(join(root, 'facts.json'), 'utf8')).length, 3);
+
+        // 拒绝：状态回写
+        const rej = await post('candidates', { id: 'C2-1', action: 'reject' });
+        assert.equal(rej.body.ok, true);
+        assert.equal(rej.body.value.decided.status, 'rejected');
+        const after = await get('candidates');
+        assert.equal(after.body.value.summary.pending, 0);
+        assert.equal(after.body.value.summary.accepted, 1);
+        assert.equal(after.body.value.summary.rejected, 1);
+
+        // 缺 fence：403（写面同样要过准入）
+        const noFence = await post('candidates', { id: 'C2-0', action: 'accept' }, { headers: { noFence: true } });
+        assert.equal(noFence.status, 403);
+
+        // 已裁决不能重复裁决；未知 action / 缺 id → 400
+        const again = await post('candidates', { id: 'C2-0', action: 'accept' });
+        assert.equal(again.status, 400);
+        const badAction = await post('candidates', { id: 'C2-0', action: 'maybe' });
+        assert.equal(badAction.status, 400);
+        const noId = await post('candidates', { action: 'accept' });
+        assert.equal(noId.status, 400);
+
+        // 写面只有 POST /candidates：PUT 一律 405
+        const put = await req('PUT', 'candidates', { payload: { id: 'C2-0', action: 'accept' } });
+        assert.equal(put.status, 405);
+
+        // 超限请求体：413
+        const huge = await post('candidates', { id: 'x', action: 'accept', pad: 'x'.repeat(70 * 1024) });
+        assert.equal(huge.status, 413);
     });
 });
 
@@ -369,6 +452,55 @@ test('client.js 星图 tab 装配：切到 star 渲染实体图（含 as-of 输�
 });
 
 // 网格布局：确定性 + 与力导向结果不同（dsh-mnemon「均匀重置」等价物）
+test('client.js 候选 tab：pending 渲染采纳/拒绝按钮，POST 走 /candidates', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    const windowStub = { __ModuleLoader__: { load: (def) => { loaded = def; } } };
+    new Function('window', code)(windowStub);
+
+    const candidatesData = {
+        pending: [{
+            rowId: 'C2-0', kind: 'fact', entity: '用户', key: '时区', value: 'UTC+8', createdTurn: 2,
+            evidence: { source: 's1', quote: '时区是 UTC+8' },
+        }],
+        decided: [],
+        summary: { pending: 1, accepted: 0, rejected: 0 },
+    };
+    // useState 顺序：tab / overview / ledger / factsat / pledges / revocations / candidates / …
+    const states = ['candidates', null, null, null, null, null, candidatesData, null, null, null, null, null, null, null];
+    let stateIdx = 0;
+    const reactStub = {
+        createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
+        useState: () => [states[stateIdx++], () => {}],
+        useEffect: () => {},
+        useRef: () => ({ current: null }),
+    };
+    const ex = loaded.factory((name) => name === 'react' ? reactStub : null);
+    const { TaichuPanel, CandidatesView } = ex.__internals;
+    const flat = (v, out = []) => {
+        if (!v || typeof v !== 'object') return out;
+        if (Array.isArray(v)) { v.forEach((x) => flat(x, out)); return out; }
+        if (v.props) out.push(v);
+        (v.kids ?? []).forEach((x) => flat(x, out));
+        return out;
+    };
+
+    const panelEls = flat(TaichuPanel());
+    const viewEl = panelEls.find((n) => typeof n.type === 'function' && n.type.name === 'CandidatesView');
+    assert.ok(viewEl, '候选 tab 未渲染 CandidatesView');
+    assert.equal(viewEl.props.data, candidatesData);
+
+    const inner = flat(CandidatesView({ data: candidatesData }));
+    assert.ok(inner.some((n) => n.props?.['data-action'] === 'cand-accept'), '缺采纳按钮');
+    assert.ok(inner.some((n) => n.props?.['data-action'] === 'cand-reject'), '缺拒绝按钮');
+    const acceptButton = inner.find((n) => n.type === 'button' && n.props?.['data-action'] === 'cand-accept');
+    assert.equal(acceptButton.props['data-id'], 'C2-0', '按钮必须带候选 id');
+    assert.ok(String((acceptButton.kids ?? []).join('')).includes('采纳'));
+    // POST 接线：动作名与节点半路一致
+    assert.match(code, /apiPost\('candidates'/);
+    assert.match(code, /action: action === 'cand-accept' \? 'accept' : 'reject'/);
+});
+
 test('client.js 记忆星图网格布局：确定性 + 与力导向不同', () => {
     const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
     let loaded;

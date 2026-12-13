@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/taichu-memory"><img src="https://img.shields.io/npm/v/taichu-memory?color=C3272B" alt="npm version"></a>
-  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-159%2F159_passing-brightgreen" alt="tests"></a>
+  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-169%2F169_passing-brightgreen" alt="tests"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/npm/l/taichu-memory" alt="license"></a>
   <img src="https://img.shields.io/node/v/taichu-memory" alt="node version">
 </p>
@@ -187,24 +187,27 @@ Mounts 5 tools + a resident memory-discipline prompt:
 
 ### Web Panel (v0.5.0+, on by default)
 
-A "☰ Taichu" tab in the web-profile right sidebar, five read-only views:
+A "☰ Taichu" tab in the web-profile right sidebar, eight views (seven read-only, one write — only candidate confirmation writes ledgers):
 
 | View | Content |
 |---|---|
 | Overview | Ledger rows & sizes / current turn / index state (chunks · vectors · lexical or hybrid) / storage paths |
+| Entity graph | Alias-merged entities + evidence-anchored links (from `/entities`), with **as-of turn** freeze, force/grid layout |
 | Ledger | Raw fact / cognition / pledge rows (keyword filter); **point-in-time replay**: enter turn N, see the world as it was |
 | Pledges | Open / fulfilled / broken groups, overdue flagged red |
+| Candidates | Pending extraction proposals with Accept / Reject — accept goes through the same locked, evidence-gated, clock-stamped path as the CLI; reject only flips status |
 | Recall | Query playground: provenance + snippet + hit ratio (+ vector sim), mode and degradation reported as-is |
 | Eval | Run the bundled suite, per-case ✓/✗ |
+| Revocations | Revocation log: who removed which row, why (revoke / redact / purge all audited) |
 
-The node half is a **purely read-only** REST API under `/api/taichu/*` (zero endpoints write ledgers), guarded by three gates: Host allowlist (loopback) + Origin check + fence header. When the `webServer` service is absent (standalone MCP mode) the panel silently degrades and the tools still mount. The client is a hand-written classic script (React from the host module table) — **zero build step, zero dependencies**.
+The node half is a REST API under `/api/taichu/*` with exactly **one write surface**: `POST /candidates` (confirm a pending candidate). Everything else is read-only. Guards: Host allowlist (loopback) + Origin check + fence header; the write endpoint adds a 405 method allowlist and a 64KB JSON-body cap (413). When the `webServer` service is absent (standalone MCP mode) the panel silently degrades and the tools still mount. The client is a hand-written classic script (React from the host module table) — **zero build step, zero dependencies**.
 
 ## Auto-recall, Candidate Pool, Public Benchmark (v0.9.0+)
 
 **Auto-propose (v0.10.0)**: dictation-shaped user messages (`记住/以后/约定/别再/一律`…) are deterministically turned into candidate-pool rows by a host hook (zero model, zero tokens), verbatim-checked against the indexed message, and kept *pending* until the user runs `npm run candidates -- accept`.
 
 - **Auto-recall (hook-level)**: a real user message triggers one retrieval and injects a budgeted, sourced section through the host's `system-prompt/assemble` contexts — never rewriting the conversation structure; tool-injected messages don't trigger it; failures degrade to "no injection".
-- **Candidate pool**: model-extracted facts/aliases go through a verbatim evidence gate into a pending pool that is invisible to recall and briefing until the user accepts via `npm run candidates -- list|accept|reject` (accept re-verifies the quote).
+- **Candidate pool**: model-extracted facts/aliases go through a verbatim evidence gate into a pending pool that is invisible to recall and briefing until the user accepts — either in the panel's Candidates view (`POST /api/taichu?action=candidates`) or via `npm run candidates -- list|accept|reject` (accept re-verifies the quote in both paths).
 - **LongMemEval-style adapter**: `npm run longeval -- --data dataset.json` reports session-level recall@k / MRR on the official LongMemEval fields — retrieval layer only, not end-to-end QA.
 
 ## Lossless Output & Host Loading (v0.11.0)
@@ -219,13 +222,40 @@ The node half is a **purely read-only** REST API under `/api/taichu/*` (zero end
 npm run recall-eval            # single-session (11 cases, baseline 10/11)
 npm run cross-session-eval     # cross-session (8 cases, baseline 6/8)
 npm run bench                  # long-horizon replay: 300 turns, 20 as-of/revoke/derive/brief checks, 0 model calls (~0.3s)
+npm run bench:horizon          # cross-session: 5 sessions across 30 days, 12 checks, 0 model calls (~0.2s)
 ```
+
+**Cross-session benchmark** (`runHorizonBenchmark()` from `taichu-memory/horizon`): one user, five sessions on days 2/9/16/23/30 — a deployment fact overwritten (TKE-旧 → EKS), a pledge due day 20 discovered late on day 23, another pledge settled on day 16, a derivation landed on day 23 that must still reach the day-30 briefing, a mistyped password revoked plus its index chunk physically removed. Checks: point-in-time facts, cross-session recall (day-30 question hits the day-2 session), no false injection on unrelated queries, revoked facts/chunks invisible, cross-session pledge state, derivation persistence, briefing budget. Failures carry `where/fix`, not just a red cross.
 
 Zero-model grading: author cases → retrieve → normalized quote-containment → score. Three red lines:
 
 1. Grade against chunk full text, never snippets;
 2. Suite self-check precedes grading — fake quotes are rejected before scoring;
 3. Same normalization on both sides.
+
+## Storage Engine (JSON by default / SQLite(WAL) opt-in)
+
+Ledgers are JSON line logs: atomic write (tmp + rename), single-writer file lock, human-readable and diff-able. Past tens of thousands of rows every write rewrites the whole file — then switch to SQLite(WAL):
+
+```bash
+npm run migrate:sqlite               # one-shot migration: JSON → <root>/ledger.db + storage.json marker
+npm run migrate:sqlite -- --status   # show current engine and node:sqlite availability
+```
+
+- **Same semantics**: ledgers stay append-only line logs (`rows(ledger, seq, data)`), now with transactions + WAL — single-writer/multi-reader no longer depends on an external lock, crash recovery is SQLite's job;
+- **JSON stays as a mirror**: every write also lands JSON (readable, backup-able, diff-able), but **reads come from the db** — a hand-edited mirror cannot poison reads;
+- **One-command rollback**: delete `storage.json` (or set `TAICHU_STORE=json`) — no migration script needed;
+- **Honest degradation**: without `node:sqlite` (Node < 22.3) it falls back to JSON and `--status` says so;
+- Migration is idempotent: ledgers already in the db are skipped, never overwritten.
+
+## Shared Memory Spaces (contract first)
+
+Multi-agent memory is not a field — it is a contract. Without one, parallel writers end in overwrites and owner-less rumours. The space layer (`lib/space.js`) ships **contract + directories**, not sync:
+
+- **One space = one ledger directory** (`<root>/spaces/<id>/`, same layout as a single-host root) — facts/briefing/revocation/retrieval modules work unchanged; a space is just another root;
+- **Four rules**: ① in-row provenance — shared writes must carry `author` and `space`, missing either is rejected; ② append-only + timeline resolution — same entity/key is never overwritten in place, readers take the newest by turn/clock; ③ revocation belongs to the author — a revocation row carries `by`, nobody deletes someone else's memory; ④ isolation by directory — cross-space reads are explicit, no implicit "search all spaces";
+- **API**: `createSpace(root,id)` / `listSpaces(root)` / `appendToSpace(root,{spaceId,ledger,rows,author})` / `readSpaceLedger(root,spaceId,ledger)`; space ids and ledger names are allowlisted (`meta`/`index` excluded);
+- **Out of scope** (stated): cross-machine sync, permission service, conflict-adjudication UI. Transport is a separate layer, never mixed into the contract.
 
 ## Design Red Lines
 

@@ -29,7 +29,10 @@
     "./auto-propose": "./lib/auto-propose.js",
     "./lossless": "./lib/lossless.js",
     "./candidates": "./lib/candidates.js",
-    "./longeval": "./lib/longeval.js"
+    "./longeval": "./lib/longeval.js",
+    "./horizon": "./lib/horizon.js",
+    "./store-sqlite": "./lib/store-sqlite.js",
+    "./space": "./lib/space.js"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
@@ -37,7 +40,9 @@
     "cross-session-eval": "node scripts/recall-eval.mjs --corpus test/fixtures/eval/cross-session/corpus.json --suite test/fixtures/eval/cross-session/suite.json",
     "bench": "node scripts/bench.mjs",
     "candidates": "node scripts/candidates.mjs",
-    "longeval": "node scripts/longeval.mjs"
+    "longeval": "node scripts/longeval.mjs",
+    "bench:horizon": "node scripts/bench-horizon.mjs",
+    "migrate:sqlite": "node scripts/migrate-sqlite.mjs"
   },
   "keywords": [
     "agent-memory",
@@ -72,8 +77,12 @@
     "@deepseek-ai/schemastery": ">=3"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-tools": { "optional": true },
-    "@deepseek-ai/schemastery": { "optional": true }
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@deepseek-ai/dsh-tools": "^0.2.2-rc.5",
