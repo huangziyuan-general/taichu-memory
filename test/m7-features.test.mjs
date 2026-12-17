@@ -88,7 +88,7 @@ test('① 自动召回状态机：每条用户消息一次检索，异步段落�
     assert.equal(await state.sectionFor('s1'), '');
 });
 
-test('① 注入足迹：trace() 记录每轮注入的来源，纯内存零写账本，空命中不记', async () => {
+test('① 注入足迹：trace() 记录每轮检索（含零命中），纯内存零写账本', async () => {
     const state = new AutoRecallState({ recallFor: () => [HIT], budgetChars: 400 });
     assert.deepEqual(state.trace(), [], '初始应无足迹');
     state.observe('s1', userMessage('m1', '部署集群是什么？'));
@@ -102,11 +102,16 @@ test('① 注入足迹：trace() 记录每轮注入的来源，纯内存零写�
     // trace 是副本：外部改了不影响内部（面板只读语义）
     tr[0].sources.push('篡改');
     assert.deepEqual(state.trace()[0].sources, ['运维笔记#1'], 'trace 应返回拷贝');
-    // 空命中不记足迹（没有注入就不制造可见噪声）
+    // 零命中也要记足迹（v0.26.1）：面板要能区分「没跑过」和「跑过但没命中」，
+    // 否则用户看到「尚无足迹」会误以为 hook 没工作。
     const empty = new AutoRecallState({ recallFor: () => [], budgetChars: 400 });
     empty.observe('s2', userMessage('m2', '无关问题'));
     await empty.sectionFor('s2');
-    assert.deepEqual(empty.trace(), []);
+    const zero = empty.trace();
+    assert.equal(zero.length, 1);
+    assert.equal(zero[0].n, 0);
+    assert.equal(zero[0].injected, false);
+    assert.equal(zero[0].query, '无关问题');
     // 环形缓冲封顶
     const many = new AutoRecallState({ recallFor: () => [HIT], budgetChars: 400 });
     many.maxFootprints = 3;
