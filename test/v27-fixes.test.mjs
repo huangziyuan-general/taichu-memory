@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyFactUpdates, queryFacts, dependencyWarnings, versionChain, chainRowIds } from '../lib/facts.js';
 import { apply } from '../lib/dsh-entry.js';
+import { openIndex, upsertChunks, syncVectors, vecSearch } from '../lib/recall.js';
 
 const now = '2026-12-17T00:00:00.000Z';
 const EV = { kind: 'asserted', source: 'test' };
@@ -137,6 +138,70 @@ test('sleeptime：自动整合落盘的抽象行带 rowId/clock，forget 可撤'
             reason: '测试：撤销 sleeptime 产物', confirmedByUser: true,
         });
         assert.ok(f.affected >= 1, `forget 应命中：${JSON.stringify(f)}`);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+// ── ④ vecCache 跨库隔离（审查内核 H3 的复现场景）────────────────────────
+test('vecSearch 解码缓存按库句柄隔离：同 key 同 hash 不同模型不串库', async () => {
+    const a = await openIndex(':memory:');
+    const b = await openIndex(':memory:');
+    assert.ok(a.ok && b.ok, '内存索引库应正常打开');
+    const dbA = a.db;
+    const dbB = b.db;
+    // 同 source:anchor:seq、同文本（同 hash）、同维度——模块级缓存的碰撞三件套
+    const chunk = { source: 'S', anchor: 1, seq: 0, text: '同一段文本喂给两个库' };
+    await upsertChunks(dbA, [chunk]);
+    await upsertChunks(dbB, [chunk]);
+    await syncVectors(dbA, async () => ({ ok: true, vectors: [new Float32Array([1, 0])] }), { model: 'model-X' });
+    await syncVectors(dbB, async () => ({ ok: true, vectors: [new Float32Array([0, 1])] }), { model: 'model-Y' });
+    // 先查 A（把 A 的向量装进缓存），再查 B——串库则 B 拿到 [1,0]，sim 归零
+    const rA = vecSearch(dbA, new Float32Array([1, 0]), { model: 'model-X', minSim: 0 });
+    const rB = vecSearch(dbB, new Float32Array([0, 1]), { model: 'model-Y', minSim: 0 });
+    assert.equal(rA.degraded, false);
+    assert.equal(rA.hits[0]?.sim, 1, 'A 库查询应命中原向量');
+    assert.equal(rB.hits[0]?.sim, 1, `B 库不得拿到 A 库的缓存向量（修复前 sim≈0）：${JSON.stringify(rB)}`);
+});
+
+// ── ⑤ eventAt/validUntil 会话→账本轮号平移（审查宿主 H2 的复现场景）────
+test('eventAt/validUntil 随会话 base 平移成账本轮号', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'taichu-anchor-'));
+    try {
+        const { ctx, tools } = mockCtx();
+        apply(ctx, { root, budgetChars: 4000, autoRecall: false, autoPropose: false });
+        const index = toolOf(tools, 'taichu_index');
+        const remember = toolOf(tools, 'taichu_remember');
+        const DOC = '一句甲：初始状态。一句乙：第二状态。一句丙：第三状态。一句丁：第四状态。';
+        await index.execute({ docs: JSON.stringify([{ source: 'doc', anchor: 1, seq: 0, text: DOC }]) });
+        const execA = { agent: { session: { id: 'A' } } };
+        const execB = { agent: { session: { id: 'B' } } };
+        const write = (exec, turn, entity, key, value, quote, extra = {}) =>
+            remember.execute({
+                action: 'facts', turn,
+                facts: JSON.stringify([{ entity, key, value, source: 'doc', quote, ...extra }]),
+            }, exec);
+
+        // 会话 A 第 1 轮 → 账本轮 1（base=0）
+        await write(execA, 1, '用户', '状态', '甲', '一句甲：初始状态。');
+        // 会话 B 第 1 轮 → base=1，账本轮 2
+        await write(execB, 1, '项目', '环境', '乙', '一句乙：第二状态。');
+        // 会话 B 第 2 轮：eventAt=1 / validUntil=3 是**会话轮号**（B 的第 1/3 轮），
+        // 平移后应存账本轮号：eventAt=1+1=2、validUntil=1+3=4
+        await write(execB, 2, '项目', '环境', '丙', '一句丙：第三状态。', { eventAt: 1, validUntil: 3 });
+        // 会话 A 第 2 轮：base=0 固化，validUntil=3 平移后仍是 3（无会话偏移零变化）
+        await write(execA, 2, '用户', '状态', '丁', '一句丁：第四状态。', { validUntil: 3 });
+
+        const rows = JSON.parse(readFileSync(join(root, 'facts.json'), 'utf8'));
+        assert.equal(rows.length, 4);
+        const byKey = (e, k) => rows.filter((r) => r.entity === e && r.key === k && r.value !== undefined);
+        const proj = byKey('项目', '环境').sort((a, b) => a.turn - b.turn);
+        assert.deepEqual(proj.map((r) => r.turn), [2, 3], 'B 会话两条落账本第 2/3 轮（base=1 平移）');
+        assert.equal(proj[1].eventAt, 2, 'eventAt 须按 base 平移（会话轮 1 → 账本轮 2）');
+        assert.equal(proj[1].validUntil, 4, 'validUntil 须按 base 平移（会话轮 3 → 账本轮 4）');
+        const user = byKey('用户', '状态').sort((a, b) => a.turn - b.turn);
+        assert.equal(user[1].validUntil, 3, 'base=0（首会话）时平移为零变化');
+        assert.equal(user[1].eventAt, undefined, '未给的 eventAt 不写字段');
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
