@@ -3,8 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    makePledge, makeSubPledge, settlePledge, parentPledgeStatus,
-    overdueSubPledges, pledgesDigest, overduePledges,
+	makePledge,
+	makeSubPledge,
+	settlePledge,
+	parentPledgeStatus,
+	overdueSubPledges,
+	pledgesDigest,
+	overduePledges,
+	isSettledBySubs,
+	unsettledOpenPledges
 } from '../lib/pledges.js';
 
 // ── makeSubPledge 基本路径 ────────────────────────────────────────────────
@@ -120,4 +127,49 @@ test('overduePledges：sub-pledge 超期也进硬告警（不靠父 at_risk 兜�
     // turn=10：子1（P2）超期 → 硬告警
     const overdue = overduePledges(pledges, 10);
     assert.ok(overdue.some((p) => p.id === 'P2'), 'sub-pledge 超期应进 overduePledges');
+});
+
+test('父承诺子任务全兑现 → 不再出现在未结算段与超期告警里', () => {
+    let pledges = makePledge([], { subject: 'agent', action: '4/8 全量切换', createdTurn: 1, dueTurn: 20 });
+    pledges = makeSubPledge(pledges, 'P1', { subject: '老周', action: '迁移脚本', createdTurn: 1, dueTurn: 10 });
+    pledges = makeSubPledge(pledges, 'P1', { subject: '老周', action: '回滚预案', createdTurn: 1, dueTurn: 12 });
+    pledges = settlePledge(pledges, 'P2', 'fulfilled', 8);
+    pledges = settlePledge(pledges, 'P3', 'fulfilled', 9);
+    // 计算层已兑现
+    assert.equal(parentPledgeStatus(pledges, 'P1').status, 'fulfilled');
+    // 读数路径必须与计算层一致：不挂在欠账段，也不报超期
+    assert.deepEqual(pledgesDigest(pledges, { currentTurn: 25 }), []);
+    assert.deepEqual(overduePledges(pledges, 25), []);
+});
+
+test('settlePledge：无 deadline 的承诺也拦「结算早于承诺」', () => {
+    const pledges = makePledge([], { subject: 'agent', action: 'x', createdTurn: 10 });
+    assert.throws(() => settlePledge(pledges, 'P1', 'fulfilled', 3), /早于 createdTurn/);
+});
+
+// ── isSettledBySubs / unsettledOpenPledges：读侧统一口径（v0.13.0）────────────
+
+test('isSettledBySubs：子任务全兑现的父 → true；子未全兑现 → false', () => {
+    let pledges = makePledge([], { subject: 'agent', action: '大任务', createdTurn: 1, dueTurn: 30 });
+    pledges = makeSubPledge(pledges, 'P1', { subject: 'a', action: '子1', createdTurn: 1, dueTurn: 5 });
+    pledges = makeSubPledge(pledges, 'P1', { subject: 'a', action: '子2', createdTurn: 1, dueTurn: 6 });
+    assert.equal(isSettledBySubs(pledges, pledges.find((p) => p.id === 'P1')), false);
+    pledges = settlePledge(pledges, 'P2', 'fulfilled', 8);
+    pledges = settlePledge(pledges, 'P3', 'fulfilled', 9);
+    assert.equal(isSettledBySubs(pledges, pledges.find((p) => p.id === 'P1')), true);
+    // 子任务自身不参与父判定
+    assert.equal(isSettledBySubs(pledges, pledges.find((p) => p.id === 'P2')), false);
+});
+
+test('unsettledOpenPledges：滤掉子全兑现的父，保留真未决', () => {
+    let pledges = makePledge([], { subject: 'agent', action: '大任务', createdTurn: 1, dueTurn: 30 });
+    pledges = makeSubPledge(pledges, 'P1', { subject: 'a', action: '子1', createdTurn: 1, dueTurn: 5 });
+    pledges = settlePledge(pledges, 'P2', 'fulfilled', 8);
+    // 再加一条真未决的独立承诺
+    pledges = makePledge(pledges, { subject: '老周', action: '独立任务', createdTurn: 2, dueTurn: 15 });
+    const open = unsettledOpenPledges(pledges);
+    assert.ok(!open.some((p) => p.id === 'P1'), '子全兑现的父不该在 unsettled 里（已还清）');
+    // makePledge 分配的是下一个可用 id（此处为 P3，因 P2/P3 已被子任务占用）
+    const independentId = open.find((p) => p.subject === '老周')?.id;
+    assert.ok(independentId !== undefined, '真未决的独立承诺应在 unsettled 里');
 });

@@ -146,6 +146,22 @@ test('ledger-core 时间线：补录早期锚点不打乱时间序，畸形行�
     assert.equal(factsAt([{ entity: '', key: 'k', value: 'v', turn: 2 }, { entity: 'B', key: 'k', value: 'v', turn: 'x' }, { entity: 'B', key: 'k', value: 'ok', turn: 4 }], 10)[0].value, 'ok');
 });
 
+test('facts 时间线纪律：判定按时间线而不是数组尾', () => {
+    // ① 同锚改值：第 5 轮已有 v0，第 10 轮是 v1（数组尾），再往第 5 轮写 v2 必须拦
+    let facts = applyFactUpdates([], [{ entity: 'X', key: 'k', value: 'v0', evidence: { kind: 'asserted', source: 'm' } }], { turn: 5, now: NOW }).facts;
+    facts = applyFactUpdates(facts, [{ entity: 'X', key: 'k', value: 'v1', evidence: { kind: 'asserted', source: 'm' } }], { turn: 10, now: NOW }).facts;
+    const c = applyFactUpdates(facts, [{ entity: 'X', key: 'k', value: 'v2', evidence: { kind: 'asserted', source: 'm' } }], { turn: 5, now: NOW });
+    assert.equal(c.conflicts.length, 1);
+    assert.equal(c.facts.length, 2);
+
+    // ② 补录行落在数组尾之后：第 11 轮写回补录值是真状态变更，不能被幂等跳过
+    let f2 = applyFactUpdates([], [{ entity: 'Y', key: 'k', value: 'v1', evidence: { kind: 'asserted', source: 'm' } }], { turn: 10, now: NOW }).facts;
+    f2 = applyFactUpdates(f2, [{ entity: 'Y', key: 'k', value: 'v0', evidence: { kind: 'asserted', source: 'm' } }], { turn: 5, now: NOW }).facts;
+    const r = applyFactUpdates(f2, [{ entity: 'Y', key: 'k', value: 'v0', evidence: { kind: 'asserted', source: 'm' } }], { turn: 11, now: NOW });
+    assert.equal(r.added.length, 1);
+    assert.equal(r.facts[r.facts.length - 1].turn, 11);
+});
+
 test('cognition 词表纪律：非法动词直接抛', () => {
     assert.throws(() => applyCognitionUpdates([], [{ subject: 'a', verb: '得知', info: 'x' }], { turn: 1, now: NOW }), /认知动词非法/);
     assert.throws(() => applyCognitionUpdates([], [{ subject: '', verb: 'knows', info: 'x' }], { turn: 1, now: NOW }), /不能为空/);

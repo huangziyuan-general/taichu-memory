@@ -1,0 +1,193 @@
+{
+  "generatedAt": "2026-12-14T09:15:53.910Z",
+  "suite": "/Users/huangshengju/workspase/taichu-memory/test/fixtures/eval/suite.json",
+  "corpus": "/Users/huangshengju/workspase/taichu-memory/test/fixtures/eval/corpus.json",
+  "split": {
+    "devRatio": 0.6,
+    "devIds": [
+      "q01",
+      "q02",
+      "q04",
+      "q05",
+      "q08",
+      "q10"
+    ],
+    "holdoutIds": [
+      "q03",
+      "q06",
+      "q07",
+      "q09",
+      "q11"
+    ],
+    "method": "fnv1a(id)%100 < dev*100"
+  },
+  "bestParams": {
+    "limit": 4,
+    "minHitRatio": 0.2,
+    "selectedOn": "dev",
+    "metric": "quoteHitRate"
+  },
+  "dev": {
+    "cases": 6,
+    "quoteHitRate": 0.8461538461538461
+  },
+  "holdout": {
+    "cases": 5,
+    "quoteHitRate": 1
+  },
+  "overfitGap": 0.15384615384615385,
+  "cases": [
+    {
+      "id": "q01",
+      "q": "存储选型定了什么数据库",
+      "bucket": "dev",
+      "pass": true,
+      "quoteHits": 2,
+      "quoteTotal": 2,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#1:0"
+      ]
+    },
+    {
+      "id": "q02",
+      "q": "灰度和全量切换定在什么时候",
+      "bucket": "dev",
+      "pass": true,
+      "quoteHits": 2,
+      "quoteTotal": 2,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#2:0",
+        "demo#6:0"
+      ]
+    },
+    {
+      "id": "q03",
+      "q": "迁移脚本谁负责",
+      "bucket": "holdout",
+      "pass": true,
+      "quoteHits": 1,
+      "quoteTotal": 1,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#2:0",
+        "demo#5:0",
+        "demo#7:0"
+      ]
+    },
+    {
+      "id": "q04",
+      "q": "凌晨的写入延迟故障是怎么回事",
+      "bucket": "dev",
+      "pass": true,
+      "quoteHits": 3,
+      "quoteTotal": 3,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#3:0"
+      ]
+    },
+    {
+      "id": "q05",
+      "q": "回滚预案的备份窗口我知道吗",
+      "bucket": "dev",
+      "pass": true,
+      "quoteHits": 2,
+      "quoteTotal": 2,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#4:0",
+        "demo#2:0"
+      ]
+    },
+    {
+      "id": "q06",
+      "q": "我答应老陈压测报告什么时候交",
+      "bucket": "holdout",
+      "pass": true,
+      "quoteHits": 2,
+      "quoteTotal": 2,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#5:0",
+        "demo#6:0",
+        "demo#7:0"
+      ]
+    },
+    {
+      "id": "q07",
+      "q": "压测报告最初定在哪天交",
+      "bucket": "holdout",
+      "pass": true,
+      "quoteHits": 1,
+      "quoteTotal": 1,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#5:0"
+      ]
+    },
+    {
+      "id": "q08",
+      "q": "全量切换后来提前到哪天",
+      "bucket": "dev",
+      "pass": true,
+      "quoteHits": 2,
+      "quoteTotal": 2,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#6:0",
+        "demo#2:0"
+      ]
+    },
+    {
+      "id": "q09",
+      "q": "压测报告最后交了没有",
+      "bucket": "holdout",
+      "pass": true,
+      "quoteHits": 3,
+      "quoteTotal": 3,
+      "anchorHit": true,
+      "bestRank": 3,
+      "recalled": [
+        "demo#5:0",
+        "demo#6:0",
+        "demo#7:0"
+      ]
+    },
+    {
+      "id": "q10",
+      "q": "上新流程是怎么规定的",
+      "bucket": "dev",
+      "pass": false,
+      "quoteHits": 0,
+      "quoteTotal": 2,
+      "anchorHit": false,
+      "bestRank": null,
+      "recalled": [
+        "demo#4:0"
+      ]
+    },
+    {
+      "id": "q11",
+      "q": "复盘会上定了什么新规矩",
+      "bucket": "holdout",
+      "pass": true,
+      "quoteHits": 2,
+      "quoteTotal": 2,
+      "anchorHit": true,
+      "bestRank": 1,
+      "recalled": [
+        "demo#8:0"
+      ]
+    }
+  ]
+}

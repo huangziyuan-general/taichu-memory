@@ -67,6 +67,52 @@ test('SQLite 迁移幂等：db 已有行时二次迁移不覆盖', { skip: !HAS_
     }
 });
 
+test('SQLite 真相源丢失：标记在而 ledger.db 缺失 → 读写 fail-closed，不静默建空库', { skip: !HAS_SQLITE }, () => {
+    const root = makeRoot();
+    try {
+        const paths = ledgerPaths(root);
+        writeFileSync(paths.facts, JSON.stringify([
+            { rowId: 'F1-0', entity: '用户', key: '时区', value: 'UTC+8', turn: 1 },
+        ]));
+        migrateToSqlite(root);
+        // 模拟事故：db 连同 WAL 附属文件一起丢失（JSON 镜像还在，但读数以 db 为准）
+        for (const f of ['ledger.db', 'ledger.db-wal', 'ledger.db-shm']) rmSync(join(root, f), { force: true });
+        assert.throws(() => readLedger(paths.facts), /ledger\.db 缺失/u);
+        assert.throws(() => writeLedger(paths.facts, [{ rowId: 'F2-0', entity: 'A', key: 'k', value: 'v', turn: 2 }]), /ledger\.db 缺失/u);
+        assert.ok(!existsSync(join(root, 'ledger.db')), '不得静默建空库（空库会盖掉全部历史）');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('SQLite 逃生口：TAICHU_STORE=sqlite 强制口在 JSON 有数据而 db 缺失时拒绝（先 migrate）', { skip: !HAS_SQLITE }, () => {
+    const root = makeRoot();
+    try {
+        const paths = ledgerPaths(root);
+        writeFileSync(paths.facts, JSON.stringify([{ rowId: 'F1-0', entity: '用户', key: '时区', value: 'UTC+8', turn: 1 }]));
+        process.env.TAICHU_STORE = 'sqlite';
+        try {
+            assert.throws(() => readLedger(paths.facts), /ledger\.db 缺失/u);
+        } finally {
+            delete process.env.TAICHU_STORE;
+        }
+        // 无任何 JSON 数据的全新 root：强制口允许建新库（不涉及丢失）
+        const fresh = makeRoot();
+        try {
+            process.env.TAICHU_STORE = 'sqlite';
+            try {
+                assert.deepEqual(readLedger(join(fresh, 'facts.json')), { rows: [], invalidCount: 0, rawRows: [] });
+            } finally {
+                delete process.env.TAICHU_STORE;
+            }
+        } finally {
+            rmSync(fresh, { recursive: true, force: true });
+        }
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 test('SQLite 逃生口：TAICHU_STORE=json 强制回 JSON 读（回滚路径可用）', { skip: !HAS_SQLITE }, () => {
     const root = makeRoot();
     try {
