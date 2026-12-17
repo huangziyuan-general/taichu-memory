@@ -21,7 +21,7 @@ test('红线①：缺省 user——旧行不补字段，零行为变化', () => 
     assert.equal(normalizeOrigin(null), 'user');
     const res = applyFactUpdates([], [{ entity: '用户', key: '时区', value: 'UTC+8', evidence: ev }], { turn: 1, now: NOW });
     assert.equal(res.added[0].origin, undefined, '缺省不打字段（历史数据不漂移，读侧按 user 口径）');
-    assert.deepEqual(ORIGIN_CHANNELS, ['user', 'agent', 'import', 'tool']);
+    assert.deepEqual(ORIGIN_CHANNELS, ['user', 'agent', 'import', 'tool', 'auto'], 'v0.26.2 增 auto：未经确认的自动入账要与 agent 主动写入分开审计');
 });
 
 test('红线②：显式 origin 白名单校验（脏通道直接抛，不静默归 user）', () => {
