@@ -1,0 +1,40 @@
+{
+  "note": "端到端评测题集（e2e）：给定「记忆系统提供给 agent 的材料」（briefing + 召回块全文），期望答案要素在不在材料里。material 自带在题里（可脱离检索层判分），--corpus/--suite 指向检索题集时可自动把检索结果当材料喂进来（见 scripts/e2e-eval.mjs）。判分零模型；LLM 裁判 opt-in（--judge-model 才开），裁判结论只是参考列。",
+  "cases": [
+    {
+      "id": "e01",
+      "question": "迁移方案定在哪个数据库上做存储",
+      "category": "entity",
+      "expect": { "keywords": ["SQLite", "草稿"], "quotes": ["草稿存储用 SQLite"] },
+      "material": { "briefing": "世界状态: 用户·存储选型=SQLite（第1轮）", "recalled": [{ "text": "草稿存储用 SQLite，零运维、单文件好备份。" }] }
+    },
+    {
+      "id": "e02",
+      "question": "全量切换定在几月几号",
+      "category": "timeline",
+      "expect": { "keywords": ["四月十五号", "全量切换"] },
+      "material": { "briefing": "", "recalled": [{ "text": "四月十五号之前全量切换，三月底之前完成灰度。" }] }
+    },
+    {
+      "id": "e03",
+      "question": "我答应老陈压测报告什么时候交",
+      "category": "pledge",
+      "expect": { "keywords": ["周五之前", "老陈"] },
+      "material": { "briefing": "欠账: P1 用户 承诺「周五之前把压测报告发给老陈」（第5轮立）", "recalled": [{ "text": "答应老陈周五之前把迁移脚本的压测报告交出来，逾期算我违约。" }] }
+    },
+    {
+      "id": "e04",
+      "question": "上新流程是怎么规定的",
+      "category": "event",
+      "expect": { "keywords": ["影子库", "灰度"] },
+      "material": { "briefing": "", "recalled": [{ "text": "复盘会上定了一条新规：以后每次改索引，必须先在影子库跑半小时，再上灰度环境。" }] }
+    },
+    {
+      "id": "e05",
+      "question": "凌晨的写入延迟故障查下来是什么原因",
+      "category": "event",
+      "expect": { "keywords": ["索引没建", "八百毫秒"] },
+      "material": { "briefing": "", "recalled": [{ "text": "写入延迟冲到八百毫秒，查下来是索引没建，补了之后回落到二十毫秒以内。" }] }
+    }
+  ]
+}

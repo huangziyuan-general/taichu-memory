@@ -22,12 +22,12 @@ function mockCtx() {
 }
 const toolOf = (tools, n) => tools.find((t) => t.name === n);
 
-test('装配：6 工具注册（含 taichu_deliberate）', () => {
+test('装配：7 工具注册（含 taichu_deliberate）', () => {
     const { ctx, tools } = mockCtx();
     apply(ctx, { root: join(tmpdir(), `taichu-del-${Date.now()}`) });
     const names = tools.map((t) => t.name).sort();
     assert.deepEqual(names, [
-        'taichu_brief', 'taichu_deliberate', 'taichu_entities', 'taichu_index', 'taichu_recall', 'taichu_remember',
+        'taichu_brief', 'taichu_deliberate', 'taichu_entities', 'taichu_facts', 'taichu_index', 'taichu_recall', 'taichu_remember',
     ]);
 });
 
@@ -152,6 +152,36 @@ test('deliberate：不写账本——执行前后文件字节级一致', async (
             catch { return '[]'; }
         })();
         assert.equal(cognitionAfter, cognitionBefore);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('deliberate：动作相关的账本矛盾 → conflict 告警（只读，不裁决）', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'taichu-deliberate-'));
+    try {
+        const { ctx, tools } = mockCtx();
+        apply(ctx, { root, budgetChars: 6000, allowAsserted: false });
+        const index = toolOf(tools, 'taichu_index');
+        const remember = toolOf(tools, 'taichu_remember');
+        const deliberate = toolOf(tools, 'taichu_deliberate');
+
+        await index.execute({ docs: JSON.stringify([{ source: 's1', anchor: 1, seq: 0, text: '用户与客户的部署环境都是 TKE，时区都是 UTC+8。' }]) });
+        await remember.execute({
+            action: 'facts', turn: 1,
+            facts: JSON.stringify([
+                { entity: '用户', key: '部署环境', value: 'TKE', source: 's1', quote: '部署环境都是 TKE' },
+                { entity: '用户', key: '时区', value: 'UTC+8', source: 's1', quote: '时区都是 UTC+8' },
+                { entity: '客户', key: '部署环境', value: 'TKE', source: 's1', quote: '部署环境都是 TKE' },
+                { entity: '客户', key: '时区', value: 'UTC+8', source: 's1', quote: '时区都是 UTC+8' },
+            ]),
+        });
+
+        const r = await deliberate.execute({ subject: '用户', action: '调整用户部署', turn: 5 });
+        assert.ok(r.warnings.some((w) => w.type === 'conflict'), `应有矛盾告警：${JSON.stringify(r.warnings)}`);
+        // 无关主体不报（避免把整本账的矛盾糊到每次动作上）
+        const unrelated = await deliberate.execute({ subject: '旁观者', action: '看日志', turn: 5 });
+        assert.ok(!unrelated.warnings.some((w) => w.type === 'conflict'));
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

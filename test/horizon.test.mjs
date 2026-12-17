@@ -5,18 +5,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runHorizonBenchmark, renderHorizonReport } from '../lib/horizon.js';
 
-test('长期基准：30 天 / 5 个会话全部通过', async () => {
+test('长期基准：30 天 / 5 个会话全部通过（每会话轮号从 1 起）', async () => {
     const r = await runHorizonBenchmark();
     assert.equal(r.ok, true, renderHorizonReport(r));
     assert.equal(r.days, 30);
     assert.deepEqual(r.sessions, [2, 9, 16, 23, 30]);
-    assert.equal(r.checks.length, 12);
+    assert.equal(r.checks.length, 14);
     assert.ok(r.checks.every((c) => c.pass));
     assert.deepEqual(r.issues, []);
+    // 真机口径：每个会话的首个账本轮号严格递进，S5 只读轮号是 10
+    const firsts = ['S1', 'S2', 'S3', 'S4', 'S5'].map((id) => {
+        const ts = r.sessionLedger.filter((x) => x.session === id).map((x) => x.ledgerTurn);
+        return Math.min(...ts);
+    });
+    assert.deepEqual(firsts, [1, 4, 6, 8, 10]);
     const names = r.checks.map((c) => c.name);
     for (const must of [
-        'asof-deploy@5',
-        'asof-deploy@30',
+        'session-turn-translated',
+        'session-numbering-reset',
+        'asof-before-update',
+        'asof-after-update',
         'revoked-fact-invisible',
         'cross-session-recall',
         'no-false-injection',
@@ -26,7 +34,7 @@ test('长期基准：30 天 / 5 个会话全部通过', async () => {
         'derivation-cross-session',
         'cross-session-in-brief',
         'brief-bounded',
-        'overdue-count@30',
+        'overdue-count@S5',
     ]) {
         assert.ok(names.includes(must), `缺断言 ${must}`);
     }

@@ -88,6 +88,35 @@ test('① 自动召回状态机：每条用户消息一次检索，异步段落�
     assert.equal(await state.sectionFor('s1'), '');
 });
 
+test('① 注入足迹：trace() 记录每轮注入的来源，纯内存零写账本，空命中不记', async () => {
+    const state = new AutoRecallState({ recallFor: () => [HIT], budgetChars: 400 });
+    assert.deepEqual(state.trace(), [], '初始应无足迹');
+    state.observe('s1', userMessage('m1', '部署集群是什么？'));
+    await state.sectionFor('s1');
+    const tr = state.trace();
+    assert.equal(tr.length, 1);
+    assert.equal(tr[0].session, 's1');
+    assert.equal(tr[0].n, 1);
+    assert.deepEqual(tr[0].sources, ['运维笔记#1']);
+    assert.ok(Number.isFinite(tr[0].at));
+    // trace 是副本：外部改了不影响内部（面板只读语义）
+    tr[0].sources.push('篡改');
+    assert.deepEqual(state.trace()[0].sources, ['运维笔记#1'], 'trace 应返回拷贝');
+    // 空命中不记足迹（没有注入就不制造可见噪声）
+    const empty = new AutoRecallState({ recallFor: () => [], budgetChars: 400 });
+    empty.observe('s2', userMessage('m2', '无关问题'));
+    await empty.sectionFor('s2');
+    assert.deepEqual(empty.trace(), []);
+    // 环形缓冲封顶
+    const many = new AutoRecallState({ recallFor: () => [HIT], budgetChars: 400 });
+    many.maxFootprints = 3;
+    for (let i = 0; i < 5; i += 1) {
+        many.observe(`s${i}`, userMessage(`m${i}`, '部署集群是什么？'));
+        await many.sectionFor(`s${i}`);
+    }
+    assert.equal(many.trace().length, 3, '足迹应环形封顶');
+});
+
 test('① 插件集成：真人消息触发自动召回并注入 contexts；工具消息不注入；关掉则全不注册', async () => {
     const root = mkdtempSync(join(tmpdir(), 'taichu-m7-hook-'));
     try {
@@ -200,4 +229,32 @@ test('③ LongMemEval 适配器：解析官方字段、会话级 recall@k 与 MR
     assert.match(renderReport(result), /recall@3/);
     // 缺字段要给出可定位的错误
     assert.throws(() => parseDataset(JSON.stringify([{ question: 'x', haystack_sessions: [] }])), /instances\[0\]/);
+});
+test('① 自动召回注入：库内原文读侧兜底脱敏（redactSecrets，v0.26.0 P1）', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'taichu-m7-redact-'));
+    try {
+        const { ctx, tools, listeners } = mockCtx();
+        apply(ctx, { root, panelEnabled: false, autoRecall: true, autoRecallHits: 2, autoRecallChars: 600, autoRecallMinRatio: 0.15 });
+        const index = toolOf(tools, 'taichu_index');
+        const KEY = 'sk-abcdefghijklmnopqrstuvwxyz123456';
+        const ins = await index.execute({ docs: JSON.stringify([{ source: '运维笔记', anchor: 1, seq: 0, text: `生产环境的部署集群是 EKS，API key 是 ${KEY}。` }]) });
+        assert.equal(ins.added, 1);
+
+        const emit = (sessionId, event) => listeners.get('session/event').forEach((fn) => fn({ id: sessionId }, event));
+        const assemble = listeners.get('system-prompt/assemble')[0];
+        const runAssemble = () => {
+            const assembly = { sections: [], contexts: [], variables: {} };
+            return assemble(assembly, { agent: { session: { id: 's1' } } }, async () => assembly);
+        };
+
+        emit('s1', { type: 'user/message', data: userMessage('m1', '生产环境的部署集群是什么？') });
+        const hit = await runAssemble();
+        const entry = hit.contexts.find((c) => c.name === AUTO_RECALL_CONTEXT_NAME);
+        assert.ok(entry, '应注入自动召回 context');
+        assert.ok(entry.text.includes('EKS'), '正常内容照常注入');
+        assert.ok(!entry.text.includes(KEY), '注入面不得携带原文密钥（读侧兜底脱敏）');
+        assert.ok(entry.text.includes('[REDACTED:'), '命中应换占位符');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
 });

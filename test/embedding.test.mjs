@@ -79,6 +79,85 @@ test('makeEmbedder：HTTP 错误 / 响应畸形 / 空文本 → ok:false，绝�
     assert.throws(() => makeEmbedder({ baseUrl: 'https://x/v1', model: '' }), /model 必填/);
 });
 
+test('makeEmbedder：usage 捕获（单批透传 / 多批累加 / 空清单 / 失败 null）', async () => {
+    // mock：usage.prompt_tokens = 本批输入总字符数（可预测、可断言逐批累加）
+    const usageMock = () => async (url, init) => {
+        const body = JSON.parse(init.body);
+        const chars = body.input.join('').length;
+        return {
+            ok: true, status: 200,
+            json: async () => ({
+                data: body.input.map((t, i) => ({ index: i, embedding: [1, 0, 0] })),
+                usage: { prompt_tokens: chars, total_tokens: chars },
+            }),
+        };
+    };
+
+    // 单批带 usage → 透传并归一（embedding 没有 completion，恒 null）
+    const embed = makeEmbedder({ baseUrl: 'https://x/v1', model: 'm', batch: 2, fetchImpl: usageMock() });
+    const r1 = await embed(['aaa', 'bb']);
+    assert.equal(r1.ok, true);
+    assert.deepEqual(r1.usage, { promptTokens: 5, completionTokens: null, totalTokens: 5 });
+
+    // 多批（3 条 / batch=2 → 2 批）：usage 逐批累加（5 + 1）
+    const r2 = await embed(['aaa', 'bb', 'c']);
+    assert.equal(r2.vectors.length, 3);
+    assert.deepEqual(r2.usage, { promptTokens: 6, completionTokens: null, totalTokens: 6 });
+
+    // 空清单短路：没花钱 → 全 0（表示确实零调用零消耗）
+    const e = await embed([]);
+    assert.equal(e.ok, true);
+    assert.deepEqual(e.vectors, []);
+    assert.deepEqual(e.usage, { promptTokens: 0, completionTokens: null, totalTokens: 0 });
+
+    // 成功但响应不带 usage → 全 null（「有就加、全 null 才 null」的锚点）
+    const noUsage = makeEmbedder({
+        baseUrl: 'https://x/v1', model: 'm',
+        fetchImpl: async (url, init) => {
+            const body = JSON.parse(init.body);
+            return { ok: true, status: 200, json: async () => ({ data: body.input.map((t, i) => ({ index: i, embedding: [1, 0, 0] })) }) };
+        },
+    });
+    const nu = await noUsage(['x']);
+    assert.equal(nu.ok, true);
+    assert.equal(nu.usage, null);
+
+    // 累加规则锁定：有就加、全 null 才 null——一批缺 usage 不清零另一批的已知数
+    let call = 0;
+    const mixed = makeEmbedder({
+        baseUrl: 'https://x/v1', model: 'm', batch: 1,
+        fetchImpl: async (url, init) => {
+            const body = JSON.parse(init.body);
+            call += 1;
+            const withUsage = call === 1; // 第一批带 usage，第二批不带
+            return {
+                ok: true, status: 200,
+                json: async () => ({
+                    data: body.input.map((t, i) => ({ index: i, embedding: [1, 0, 0] })),
+                    ...(withUsage ? { usage: { prompt_tokens: 9, total_tokens: 9 } } : {}),
+                }),
+            };
+        },
+    });
+    const mx = await mixed(['ab', 'cd']);
+    assert.equal(mx.ok, true);
+    assert.deepEqual(mx.usage, { promptTokens: 9, completionTokens: null, totalTokens: 9 });
+
+    // 失败路径（HTTP 错误 / 空文本）→ ok:false 且 usage:null
+    const fail = makeEmbedder({
+        baseUrl: 'https://x/v1', model: 'm',
+        fetchImpl: async () => ({ ok: false, status: 500, text: async () => 'boom' }),
+    });
+    const f = await fail(['x']);
+    assert.equal(f.ok, false);
+    assert.equal(f.usage, null);
+
+    const emptyText = makeEmbedder({ baseUrl: 'https://x/v1', model: 'm', fetchImpl: usageMock() });
+    const et = await emptyText([' ']);
+    assert.equal(et.ok, false);
+    assert.equal(et.usage, null);
+});
+
 // ── SQLite 向量层 ────────────────────────────────────────────────────────────
 
 const CH = (source, anchor, text, label = '') => ({ source, anchor, seq: 0, text, label });

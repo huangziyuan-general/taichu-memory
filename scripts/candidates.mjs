@@ -101,15 +101,19 @@ const run = async () => {
             console.log(`✖ 丢弃 ${id}`);
             continue;
         }
+        // 顺序（与 web 面板同口径）：先落账（applyAcceptedCandidate 要求 accepted 行），
+        // 成功后再 decideCandidate 标记 accepted——apply 阶段失败保持 pending 可重试。
+        const decidedRow = decideCandidate(candidates, id, { status: 'accepted', turn, now, by: 'user' });
         try {
-            const applied = await applyAcceptedCandidate(row, { facts, aliases, turn, now, quoteCorpusOf });
+            const applied = await applyAcceptedCandidate(decidedRow.row, { facts, aliases, turn, now, quoteCorpusOf });
             facts = applied.facts;
             aliases = applied.aliases;
-            const r = decideCandidate(candidates, id, { status: 'accepted', turn, now, by: 'user' });
-            candidates = r.rows;
-            decided.push(r.row);
+            candidates = decidedRow.rows;
+            decided.push(decidedRow.row);
             console.log(`✔ 确认 ${id}（第 ${turn} 轮落账）`);
         } catch (err) {
+            // 落账失败：保持 pending（candidates 不更新 = 该候选仍是待确认态，可重试），
+            // 不静默吞——人能看到哪条没过闸、为什么
             console.error(`✖ ${id} 确认失败，保持 pending：${err.message}`);
         }
     }

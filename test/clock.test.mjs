@@ -37,20 +37,36 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readLedger, writeLedger } from '../lib/store.js';
 
-test('readLedger：null/非对象行不进 rows，invalidCount 如实暴露', () => {
+test('readLedger：null/非对象行不进 rows，invalidCount 如实暴露，rawRows 保留原样', () => {
     const dir = mkdtempSync(join(tmpdir(), 'taichu-ledger-'));
     const file = join(dir, 'x.json');
     writeFileSync(file, JSON.stringify([{ a: 1 }, null, 'str', [1], { b: 2 }]));
-    const { rows, invalidCount } = readLedger(file);
+    const { rows, invalidCount, rawRows } = readLedger(file);
     assert.equal(rows.length, 2);
     assert.equal(invalidCount, 3);
+    // rawRows = 文件里的原样（含畸形行）：全量改写类调用方用它回写，append-only 不丢账
+    assert.equal(rawRows.length, 5);
+    assert.equal(rawRows[1], null);
 });
 
-test('writeLedger：无效行拒绝落盘（不写半个账本）', () => {
+test('畸形行不丢：rawRows 回写保留原行，不因一次写入被永久删除', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'taichu-ledger-'));
+    const file = join(dir, 'x.json');
+    writeFileSync(file, JSON.stringify([{ a: 1 }, null, { b: 2 }]));
+    const { rawRows } = readLedger(file);
+    writeLedger(file, rawRows);
+    const after = readLedger(file);
+    assert.equal(after.invalidCount, 1, '畸形行仍在盘上');
+    assert.equal(after.rawRows.length, 3);
+    assert.equal(after.rawRows[1], null);
+    assert.deepEqual(after.rows, [{ a: 1 }, { b: 2 }], '有效行读取口径不变');
+});
+
+test('writeLedger：undefined 拒绝落盘（非 JSON 值，会静默变 null）；null 行原样保留', () => {
     const dir = mkdtempSync(join(tmpdir(), 'taichu-ledger-'));
     const file = join(dir, 'y.json');
     assert.throws(() => writeLedger(file, [{ a: 1 }, undefined]), /含无效行/u);
-    assert.throws(() => writeLedger(file, [null]), /含无效行/u);
-    writeLedger(file, [{ a: 1 }]);
-    assert.equal(JSON.parse(readFileSync(file, 'utf8')).length, 1);
+    writeLedger(file, [{ a: 1 }, null]);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).length, 2);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8'))[1], null);
 });

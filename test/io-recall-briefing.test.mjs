@@ -21,7 +21,7 @@ test('store 读写往返 + 原子写不留 tmp + 目录自动创建', () => {
     try {
         const p = ledgerPaths(`${dir}/project-a/ledgers`);
         writeLedger(p.facts, [{ entity: 'A', key: 'k', value: 'v', turn: 1 }]);
-        assert.deepEqual(readLedger(p.facts), { rows: [{ entity: 'A', key: 'k', value: 'v', turn: 1 }], invalidCount: 0 });
+        assert.deepEqual(readLedger(p.facts), { rows: [{ entity: 'A', key: 'k', value: 'v', turn: 1 }], invalidCount: 0, rawRows: [{ entity: 'A', key: 'k', value: 'v', turn: 1 }] });
         // 原子写：没有 .tmp 残留
         assert.deepEqual(readdirSync(`${dir}/project-a/ledgers`).filter((f) => f.endsWith('.tmp')), []);
         // meta 往返
@@ -34,7 +34,7 @@ test('store 读写往返 + 原子写不留 tmp + 目录自动创建', () => {
         writeFileSync(p.facts, '{broken', 'utf8');
         assert.throws(() => readLedger(p.facts), /账本损坏/);
         // 不存在的账本 = 空账（首次使用合法）
-        assert.deepEqual(readLedger(p.cognition), { rows: [], invalidCount: 0 });
+        assert.deepEqual(readLedger(p.cognition), { rows: [], invalidCount: 0, rawRows: [] });
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -145,6 +145,40 @@ test('briefing 全链路：三本账 + 召回拼包，超期置顶，预算裁�
     assert.match(big.text, /⚠ 超期承诺 1 条/);
     assert.equal((big.text.match(/给出 Redis 迁移方案/g) ?? []).length, 1);
     assert.equal(assembleBriefing({}).text, '');
+});
+
+test('briefing 预算旁路：被裁段不带正文行（lines 置空 + droppedLines），宿主 JSON 注入面不超预算', () => {
+    // facts 值填满预算窗口（400 字）：facts 段整段进包、pledges 段整段被裁——预算旁路最小复现
+    const value = 'TKE'.padEnd(347, '灰');
+    const facts = applyFactUpdates([], [{ entity: '部署', key: '环境', value, evidence: { kind: 'asserted', source: 'manual' } }], { turn: 11, now: NOW }).facts;
+    const pledges = makePledge([], { subject: 'agent', action: '给出 Redis 迁移方案并附带回滚步骤', createdTurn: 5, dueTurn: 50 });
+    const b = assembleBriefing({ facts, pledges, currentTurn: 12, budgetChars: 400 });
+
+    const factsSection = b.sections.find((s) => s.name === 'facts');
+    const pledgesSection = b.sections.find((s) => s.name === 'pledges');
+    assert.ok(factsSection !== undefined && factsSection.included > 0
+        && factsSection.included === factsSection.lines.length, 'facts 段应整段进包');
+    assert.ok(pledgesSection !== undefined, 'pledges 段应存在且被裁');
+    assert.equal(pledgesSection.included, 0, 'pledges 段应被整段裁掉');
+
+    // ② 被裁段不携带正文行，原行数挪到 droppedLines（裁掉多少行仍可见）
+    assert.deepEqual(pledgesSection.lines, []);
+    assert.ok(pledgesSection.droppedLines > 0);
+
+    // ① 宿主把整个工具返回 JSON 塞进上下文：被裁段正文不得出现在注入面
+    const json = JSON.stringify(b);
+    assert.ok(!json.includes('Redis 迁移方案'), '被裁段正文不得出现在返回 JSON');
+    assert.ok(json.includes('世界状态'), 'included 段正文照常');
+
+    // ③ included 段的行字符总和 ≤ budget
+    const includedChars = b.sections.filter((s) => s.included > 0)
+        .reduce((n, s) => n + s.lines.reduce((m, l) => m + l.length, 0), 0);
+    assert.ok(includedChars <= b.budgetChars, `included 段 ${includedChars} 字 ≤ 预算 ${b.budgetChars}`);
+
+    // text 人读版行为不变：facts 在、被裁段不在、usedChars 不超预算
+    assert.match(b.text, /世界状态/);
+    assert.ok(!b.text.includes('Redis 迁移方案'));
+    assert.ok(b.usedChars <= b.budgetChars);
 });
 
 test('briefing 召回段：hits 传入后带出处渲染', () => {

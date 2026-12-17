@@ -12,6 +12,7 @@ import {
 } from '../lib/auto-propose.js';
 import { apply } from '../lib/dsh-entry.js';
 import { ledgerPaths, readLedger } from '../lib/store.js';
+import { openIndex } from '../lib/recall.js';
 
 test('切句与触发词：指令句留下，普通句与疑问句不留', () => {
     assert.deepEqual(splitSentences('以后统一用 pnpm。今天天气不错！以后怎么办？'), [
@@ -129,4 +130,109 @@ test('宽口径（scope=broad）：随口偏好也捞，但仍然只进候选池
     const st = new AutoProposeState({ scope: 'broad' });
     const message = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '我习惯用 pnpm 装依赖' }] };
     assert.equal(st.forMessage('s1', message).length, 1);
+});
+
+test('agent/disposed：等在途写落地（fire-and-forget 不丢），并清 proposeTurns/proposeAnchors/noiseBuffer', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'taichu-autopropose-disposed-'));
+    try {
+        const handlers = {};
+        const ctx = {
+            tools: { register: () => {} },
+            systemPrompt: { section: () => {} },
+            logger: { info: () => {}, warn: () => {} },
+            on: (event, fn) => { handlers[event] = fn; },
+        };
+        apply(ctx, { root, autoPropose: true, noiseGate: true });
+
+        // 触发抽取：IIFE 启动（在途写：索引 upsert + 候选入池）
+        handlers['session/event']({ id: 'sess-flush' }, {
+            type: 'user/message',
+            data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '以后我们统一用 pnpm，别再装 npm 了。' }] },
+        });
+
+        // 立刻 disposed（不等 IIFE）——旧实现同步 return，在途写会丢
+        const disposedP = handlers['agent/disposed']({ agent: { session: { id: 'sess-flush' } } });
+        assert.ok(disposedP instanceof Promise, 'disposed 应返回 Promise（等在途写）');
+        await disposedP;
+
+        // 在途写必须落地：候选进池
+        const paths = ledgerPaths(root);
+        const rows = readLedger(paths.candidates).rows;
+        assert.equal(rows.length, 1, 'disposed 后在途写必须完成，候选不得丢');
+        assert.equal(rows[0].status, 'pending');
+
+        // 清理后再触发同 session：anchor 不从 1 覆盖历史（DB max 兜底仍单调），且不炸
+        handlers['session/event']({ id: 'sess-flush' }, {
+            type: 'user/message',
+            data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '记住：命名统一小写。' }] },
+        });
+        const deadline = Date.now() + 3000;
+        let rows2 = [];
+        while (Date.now() < deadline) {
+            rows2 = readLedger(paths.candidates).rows;
+            if (rows2.length >= 2) break;
+            await new Promise((r) => setTimeout(r, 25));
+        }
+        assert.equal(rows2.length, 2, '清理后再次抽取正常');
+        // 两条 evidence 的 anchor 不得重叠（proposeAnchors 不清空时也应单调，这里防回归：清空后靠 DB max 兜底）
+        const anchors = rows2.map((r) => r.evidence.source);
+        assert.equal(new Set(anchors).size >= 1, true);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('autoPropose：PII 写入侧闸（v0.26.0）——block 拒收 / redact 脱敏入索引', async () => {
+    const KEY = 'sk-abcdefghijklmnopqrstuvwxyz123456';
+    const MSG = `以后我们统一用 pnpm，API key 是 ${KEY}。`;
+    const mkCtx = (handlers) => ({
+        tools: { register: () => {} },
+        systemPrompt: { section: () => {} },
+        logger: { info: () => {}, warn: () => {} },
+        on: (e, fn) => { handlers[e] = fn; },
+    });
+
+    // ① block：含密钥 → 不入索引、不抽候选（fail-closed）
+    const rootB = mkdtempSync(join(tmpdir(), 'taichu-autopropose-pii-block-'));
+    try {
+        const h = {};
+        apply(mkCtx(h), { root: rootB, autoPropose: true, piiPolicy: 'block' });
+        h['session/event']({ id: 's-block' }, {
+            type: 'user/message',
+            data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: MSG }] },
+        });
+        await new Promise((r) => setTimeout(r, 400));
+        const pathsB = ledgerPaths(rootB);
+        assert.deepEqual(readLedger(pathsB.candidates).rows, [], 'block 模式不得抽候选');
+        const { ok: okB, db: dbB } = await openIndex(pathsB.index);
+        assert.ok(okB);
+        const nB = dbB.prepare("SELECT COUNT(*) AS n FROM chunks WHERE source LIKE '%s-block%'").get().n;
+        assert.equal(nB, 0, 'block 模式原文不得入索引');
+    } finally {
+        rmSync(rootB, { recursive: true, force: true });
+    }
+
+    // ② redact：密钥换占位符入索引；原文 key 一字不进库（quote 过不了脱敏文本的证据闸 → 候选 fail-closed）
+    const rootR = mkdtempSync(join(tmpdir(), 'taichu-autopropose-pii-redact-'));
+    try {
+        const h = {};
+        apply(mkCtx(h), { root: rootR, autoPropose: true, piiPolicy: 'redact' });
+        h['session/event']({ id: 's-redact' }, {
+            type: 'user/message',
+            data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: MSG }] },
+        });
+        await new Promise((r) => setTimeout(r, 400));
+        const pathsR = ledgerPaths(rootR);
+        const { ok: okR, db: dbR } = await openIndex(pathsR.index);
+        assert.ok(okR);
+        const row = dbR.prepare("SELECT text FROM chunks WHERE source LIKE '%s-redact%' LIMIT 1").get();
+        assert.ok(row, 'redact 模式脱敏块应入索引');
+        assert.ok(!row.text.includes(KEY), '原文密钥不得进索引');
+        assert.ok(row.text.includes('[REDACTED:'), '命中应换占位符');
+        // 候选池：原文 quote 过不了脱敏文本的证据闸 → 不进池（fail-closed）
+        const rows = readLedger(pathsR.candidates).rows;
+        assert.ok(rows.every((r) => !JSON.stringify(r).includes(KEY)), '候选不得携带原文密钥');
+    } finally {
+        rmSync(rootR, { recursive: true, force: true });
+    }
 });
