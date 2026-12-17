@@ -379,6 +379,32 @@ taichu_remember action=feedback  {"feedback":"[{\"source\":\"旧文档\",\"ancho
 
 - 配置：`autoPropose`（默认开）、`autoProposeScope`（默认 `broad`）、`autoProposeMaxPerMessage`（默认 2）。
 
+## 自动入账（autoAccept，v0.26.2，默认关）
+
+候选池解决的是「自动化的收益要，治理的底线不能丢」。它有一个已知的代价：**用户不点确认，记忆就永远不会落账**——「自动记忆」在最常见的场景里（用户只想聊天，不想管流程）退化成「自动攒候选」。
+
+`autoAccept` 是给这个场景开的一档显式开关（**默认关**）：
+
+```json
+// ~/.taichu/settings.json —— 用户级开关，不用改宿主 profile
+{ "autoAccept": true }
+```
+
+打开后，宿主侧确定性抽取出的 **fact 候选**在过完证据闸后直接写账：
+
+| 维度 | 行为 |
+|---|---|
+| 证据闸 | 不变。quote 必须逐字命中索引来源，验不了照样拒收 |
+| 审计标记 | 每行 `origin: "auto"` + 备注「未经用户确认」——与模型主动写的 `agent` 分开可查 |
+| 防刷 | 每条消息至多 `autoAcceptMaxPerMessage`（默认 2）条；同值已存在不重复写 |
+| 别名 | **永不自动入账**。别名是时间线的锚，改错比不记更毒，仍走候选池 |
+| 撤销 | 与普通事实同一条通道：`forget`（revoke/redact/purge），留审计 |
+| PII / 自指令 | 与抽取同口径，命中即跳过或不入账 |
+
+为什么仍然保留证据闸而不是「干脆全自动」：自动入账的成本不是写错一条，而是**时间线被污染后，时点重放和审计一起失真**——那正是这套系统唯一不可替换的东西。所以「不确认」只放行「可验证的确定性抽取」，不放弃「可验证」。
+
+配置：`autoAccept`（默认 `false`）、`autoAcceptMaxPerMessage`（默认 2）。`<root>/settings.json` 会浅合并覆盖插件配置（坏文件忽略、不阻断挂载）。
+
 ## 公开基准适配器（LongMemEval 风格，v0.9.0）
 
 自评都长得很漂亮，外部基准一跑经常打脸（LongMemEval 上 Mem0 与 Zep 的分数在第三方复现里差出一大截）。`npm run longeval -- --data <数据集>` 让太初能被同一把尺子量：
