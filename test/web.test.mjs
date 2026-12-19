@@ -712,6 +712,47 @@ test('client.js StatusView：overview 为 null 显示占位，version 为 null �
 
 // ── 顶栏（panel-reorg）：路径 pill + 连接点 + 刷新 ────────────────────────────
 
+test('client.js 系统状态首页：落地 tab=status 触发 overview 取数（不卡占位）', async () => {
+    // 捕获 useEffect 回调 + 记录各 useState setter 调用（index 1 = overview）
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    const windowStub = { __ModuleLoader__: { load: (def) => { loaded = def; } } };
+    new Function('window', code)(windowStub);
+    let stateIdx = 0;
+    const effects = [];
+    const setterCalls = [];
+    const states = Array(21).fill(null);
+    states[0] = 'status'; states[19] = true;
+    const reactStub = {
+        createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
+        useState: () => {
+            const i = stateIdx++;
+            setterCalls[i] = [];
+            return [states[i], (v) => setterCalls[i].push(v)];
+        },
+        useEffect: (fn) => { effects.push(fn); },
+        useRef: () => ({ current: null }),
+    };
+    const ex = loaded.factory((name) => name === 'react' ? reactStub : null).__internals;
+    ex.TaichuPanel();
+    assert.ok(effects.length > 0, '未捕获取数 effect');
+    const fakeOverview = { version: '0.26.3', root: '/tmp/root', ledgers: {}, index: { available: true, chunks: 0, mode: 'lexical' } };
+    const fetchUrls = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+        fetchUrls.push(String(url));
+        return { status: 200, json: async () => ({ ok: true, value: fakeOverview }) };
+    };
+    try {
+        effects[0](); // 取数 effect（落地 tab=status）
+        await new Promise((r) => setImmediate(r)); // 等 run() 链路把 fetch/setter 落定
+        assert.ok(fetchUrls.some((u) => u.includes('action=overview')), '落地状态页未触发 overview 取数——首页永远卡占位');
+        assert.ok(setterCalls[1].some((v) => v === fakeOverview), 'overview 未写入 state（状态页/顶栏路径 pill 拿不到数据）');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
 test('client.js 顶栏：路径 pill（~ 缩写）+ 连接点 + 刷新按钮', () => {
     const overview = { version: '0.26.3', root: '/Users/x/.workbuddy/memory', ledgers: {} };
     const ex = loadClientWithStates(makeStates('status', 1, overview));
