@@ -710,6 +710,42 @@ test('client.js StatusView：overview 为 null 显示占位，version 为 null �
     assert.ok(noVer.some((n) => (n.kids ?? []).join('').includes('v—')), '版本缺失应显示 v— 不崩');
 });
 
+// ── 顶栏（panel-reorg）：路径 pill + 连接点 + 刷新 ────────────────────────────
+
+test('client.js 顶栏：路径 pill（~ 缩写）+ 连接点 + 刷新按钮', () => {
+    const overview = { version: '0.26.3', root: '/Users/x/.workbuddy/memory', ledgers: {} };
+    const ex = loadClientWithStates(makeStates('status', 1, overview));
+    const els = flattenEls(ex.TaichuPanel());
+    const head = els.find((n) => n.props?.className === 'tc-phead');
+    assert.ok(head, '缺顶栏行');
+    const inside = flattenEls(head);
+    assert.ok(inside.some((k) => k.props?.['data-action'] === 'panel-refresh'), '缺刷新按钮');
+    assert.ok(inside.some((k) => (k.kids ?? []).join('').includes('~/')), '路径 pill 应 ~ 缩写');
+    // 连接点：err=null（makeStates 默认）→ 无 off 类
+    const dot = inside.find((k) => /tc-dot/.test(k.props?.className ?? ''));
+    assert.ok(dot, '缺连接点');
+    assert.ok(!dot.props.className.includes('off'), '无错误态时连接点应绿');
+});
+
+test('client.js 顶栏：错误态连接点转红（err 非空 → off 类）', () => {
+    // 直接喂 err=12（index 12）模拟错误态
+    const s = Array(21).fill(null);
+    s[0] = 'status'; s[1] = { version: '0.26.3', root: '/tmp/root', ledgers: {} }; s[12] = '索引不可用'; s[19] = true;
+    const ex2 = loadClientWithStates(s);
+    const els = flattenEls(ex2.TaichuPanel());
+    const head = els.find((n) => n.props?.className === 'tc-phead');
+    const dot = flattenEls(head).find((k) => /tc-dot/.test(k.props?.className ?? ''));
+    assert.ok(dot, '缺连接点');
+    assert.ok(dot.props.className.includes('off'), '错误态连接点应红');
+});
+
+test('client.js 顶栏事件：panel-refresh 触发 setTick，tick 已入取数 effect deps', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    assert.match(code, /action === 'panel-refresh'/, '缺 panel-refresh 事件分支');
+    assert.match(code, /setTick\(/, '刷新应自增 tick');
+    assert.match(code, /\[tab, sub, tick\]/, '取数 effect 未含 tick（刷新不会重拉数据）');
+});
+
 // ── 面板装配：画布 / 体检两个新 tab ───────────────────────────────────────────
 
 function loadClientWithStates(states) {
