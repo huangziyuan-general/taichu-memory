@@ -630,6 +630,86 @@ test('overview.open：子任务全兑现的父不算未决（读侧与 overdue �
     });
 });
 
+// ── 系统状态首页（panel-reorg）：statusLevel 判定 + StatusView 渲染 ───────────
+
+test('client.js statusLevel：表驱动（红先于黄，缺数据不误报）', () => {
+    const { statusLevel } = loadClientWithStates(Array(21).fill(null));
+    const cases = [
+        [{}, undefined, 'green'],
+        [null, undefined, 'green'],
+        [{ ledgers: { candidates: { pending: 1 } } }, undefined, 'yellow'],
+        [{ ledgers: { pledges: { overdue: 2 } } }, undefined, 'yellow'],
+        [{ storage: { suggested: true } }, undefined, 'yellow'],
+        [{ invalidRows: { total: 1 } }, undefined, 'red'],
+        [{}, false, 'red'],
+        // 红先于黄：同时有 invalidRows 与 pending 时判红
+        [{ invalidRows: { total: 1 }, ledgers: { candidates: { pending: 3 } } }, undefined, 'red'],
+    ];
+    for (const [ov, conn, want] of cases) {
+        assert.equal(statusLevel(ov, conn), want, `statusLevel(${JSON.stringify(ov)}, ${conn}) 应 ${want}`);
+    }
+});
+
+test('client.js StatusView：完整 overview 渲染 5 状态卡 + 双分区 + 状态 chip', () => {
+    const overview = {
+        version: '0.26.3',
+        currentTurn: 17,
+        root: '/Users/x/.workbuddy/memory',
+        ledgers: {
+            facts: { rows: 12, file: { bytes: 3072 } },
+            cognition: { rows: 4, file: { bytes: 2048 } },
+            pledges: { rows: 5, open: 2, overdue: 0, file: { bytes: 1024 } },
+            derivations: { rows: 1, file: { bytes: 512 } },
+            skills: { rows: 2, file: { bytes: 256 } },
+            revocations: { revoked: 0, rows: 0 },
+            aliases: { rows: 0 },
+            feedback: { rows: 0 },
+            candidates: { rows: 3, pending: 1, file: { bytes: 128 } },
+            abstractions: { rows: 0 },
+        },
+        index: { available: true, chunks: 128, vectors: 0, mode: 'hybrid' },
+        storage: { engine: 'json', suggested: false, maxLedgerRows: 12, reason: null },
+        invalidRows: { facts: 0, cognition: 0, total: 0 },
+    };
+    const ex = loadClientWithStates(makeStates('status', 1, overview));
+    const els = flattenEls(ex.StatusView({ overview }));
+    assert.equal(els.filter((n) => n.props?.className === 'tc-sc').length, 5, '应有 5 张状态卡');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('v0.26.3')), '记忆引擎卡应显示面板版本');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('事实 12')), '运行时账本卡应显示事实行数');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('未决 2')), '承诺卡应显示未决数');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('待确认 1')), '候选卡应显示待确认数');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('128')), '索引卡应显示块数');
+    // 双分区 + 路径 ~ 缩写 + 状态 chip
+    assert.ok(els.some((n) => n.props?.className === 'tc-sect' && (n.kids ?? []).join('').includes('账本域')), '缺账本域分区');
+    assert.ok(els.some((n) => n.props?.className === 'tc-sect' && (n.kids ?? []).join('').includes('存储域')), '缺存储域分区');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('~/')), '路径应 ~ 缩写');
+    // fixture 里 candidates.pending=1 → statusLevel 判黄 → chip 显示「有异常」（与表驱动规则一致）
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('有异常')), 'pending>0 应显示「有异常」chip');
+});
+
+test('client.js StatusView：全健康 overview 显示「系统正常」chip（绿态正面断言）', () => {
+    const ex = loadClientWithStates(Array(21).fill(null));
+    const green = {
+        version: '0.26.3', root: '/tmp/root',
+        ledgers: { candidates: { pending: 0 }, pledges: { open: 0, overdue: 0 } },
+        index: { available: true, chunks: 0, mode: 'lexical' },
+        storage: { engine: 'json', suggested: false },
+        invalidRows: { total: 0 },
+    };
+    const els = flattenEls(ex.StatusView({ overview: green }));
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('系统正常')), '全绿应显示「系统正常」');
+    assert.ok(els.some((n) => n.props?.className === 'tc-statchip' && !(n.props.className ?? '').includes('warn')), '绿态 chip 不带 warn');
+});
+
+test('client.js StatusView：overview 为 null 显示占位，version 为 null 不崩', () => {
+    const { StatusView } = loadClientWithStates(Array(21).fill(null));
+    const empty = flattenEls(StatusView({ overview: null }));
+    assert.ok(empty.some((n) => (n.kids ?? []).join('').includes('读取系统状态…')), '缺数据应显示占位');
+    assert.equal(empty.filter((n) => n.props?.className === 'tc-sc').length, 0, '无数据不该渲染状态卡');
+    const noVer = flattenEls(StatusView({ overview: { version: null, ledgers: {}, index: null, storage: null, root: '/tmp/root' } }));
+    assert.ok(noVer.some((n) => (n.kids ?? []).join('').includes('v—')), '版本缺失应显示 v— 不崩');
+});
+
 // ── 面板装配：画布 / 体检两个新 tab ───────────────────────────────────────────
 
 function loadClientWithStates(states) {
