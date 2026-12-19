@@ -480,8 +480,9 @@ test('client.js 星图 tab 装配：切到 star 渲染实体图（含 as-of 输�
     let stateIdx = 0;
     // useState 顺序（0-based）：0 tab/1 overview/2 ledger/3 factsat/4 pledges/5 revocations/
     // 6 candidates/7 recallRes/8 evalRes/9 starNode/10 entitiesGraph/11 starLayout/12 err/
-    // 13 busy/14 canvasData/15 doctorData
-    const states = ['star', null, null, null, null, null, null, null, null, null, 'force', null, null, null, null, null, null];
+    // 13 busy/14 canvasData/15 doctorData/16 browserUI/17 recallTrace/18 sub/19 conn/20 tick
+    const states = Array(21).fill(null);
+    states[0] = 'memory'; states[11] = 'force'; states[18] = 'star'; states[19] = true;
     const reactStub = {
         createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
         useState: () => [states[stateIdx++], () => {}],
@@ -523,7 +524,9 @@ test('client.js 候选 tab：pending 渲染采纳/拒绝按钮，POST 走 /candi
         summary: { pending: 1, accepted: 0, rejected: 0 },
     };
     // useState 顺序（0-based）：0 tab/…/6 candidates/…/14 canvasData/15 doctorData（详见星图测试的注释）
-    const states = ['candidates', null, null, null, null, null, candidatesData, null, null, null, null, null, null, null, null, null, null];
+    // 5 域导航：candidates 是域 key（无 sub），conn=19 位。
+    const states = Array(21).fill(null);
+    states[0] = 'candidates'; states[6] = candidatesData; states[19] = true;
     let stateIdx = 0;
     const reactStub = {
         createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
@@ -652,11 +655,16 @@ function flattenEls(v, out = []) {
     return out;
 }
 
-// useState 顺序（14/15 位是 canvasData/doctorData，见上面的注释）
-const TAB_STATES = (tabIdx, slot, payload) => {
-    const s = Array(17).fill(null);
-    s[0] = tabIdx;
-    s[slot] = payload;
+// useState 顺序（14/15 位是 canvasData/doctorData，见上面的注释）。
+// 5 域导航（panel-reorg）：tab 只收 5 个域 key（status/memory/pledges/candidates/recall），
+// 域内子视图走 sub（18 位）；makeStates 把旧「视图名」翻译成 (domain, sub) 双槽。
+const VIEW_DOMAIN = { browse: 'memory', overview: 'memory', star: 'memory', canvas: 'memory', doctor: 'memory', ledger: 'memory', pledges: 'pledges', revocations: 'pledges', candidates: 'candidates', recall: 'recall', eval: 'recall', status: 'status' };
+const makeStates = (view, slot, payload) => {
+    const s = Array(21).fill(null);
+    s[0] = VIEW_DOMAIN[view];
+    s[18] = VIEW_DOMAIN[view] !== view ? view : null;
+    s[19] = true; // conn
+    if (payload !== undefined) s[slot] = payload;
     return s;
 };
 
@@ -669,7 +677,7 @@ test('client.js 画布 tab：渲染 Mermaid + 节点追溯表，带派生物声�
         lines: ['任务画布（第5轮视图）:'],
         note: '画布是第 N 轮任务视图（派生物），不是事实本身',
     };
-    const ex = loadClientWithStates(TAB_STATES('canvas', 14, canvasData));
+    const ex = loadClientWithStates(makeStates('canvas', 14, canvasData));
     const els = flattenEls(ex.TaichuPanel());
     const viewEl = els.find((n) => typeof n.type === 'function' && n.type.name === 'CanvasView');
     assert.ok(viewEl, '画布 tab 未渲染 CanvasView');
@@ -680,8 +688,39 @@ test('client.js 画布 tab：渲染 Mermaid + 节点追溯表，带派生物声�
     assert.equal((pre.kids ?? []).join(''), canvasData.mermaid);
     assert.ok(inner.some((n) => n.props?.className === 'tc-cnode-id' && (n.kids ?? []).join('') === 'P2'), '缺节点追溯行');
     assert.ok(inner.some((n) => (n.kids ?? []).join('').includes('派生物')), '缺派生物声明');
-    // TABS 必须有画布/体检，否则切不过去
-    assert.match(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), /\['canvas', '画布'\]/);
+    // DOMAINS 记忆域必须有画布子视图，否则切不过去
+    assert.match(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), /canvas:\s*'画布'/);
+});
+
+// ── 5 域导航（panel-reorg）：一级域按钮 + 域内 sub-tab chips ─────────────────
+
+test('client.js 5 域导航：status 域渲染 5 个一级域按钮', () => {
+    const ex = loadClientWithStates(makeStates('status'));
+    const els = flattenEls(ex.TaichuPanel());
+    const doms = els.filter((n) => n.props?.['data-action'] === 'tab')
+        .map((n) => n.props['data-tab']);
+    assert.deepEqual(doms, ['status', 'memory', 'pledges', 'candidates', 'recall'], '一级导航应是 5 个域 key');
+});
+
+test('client.js 记忆域：默认 sub=browse 渲染 BrowserView + 6 个 sub-tab chips', () => {
+    const overview = { ...browserOverview, currentTurn: 3 };
+    const ex = loadClientWithStates(makeStates('browse', 1, overview));
+    const els = flattenEls(ex.TaichuPanel());
+    const b = els.find((n) => typeof n.type === 'function' && n.type.name === 'BrowserView');
+    assert.ok(b, '记忆域默认子视图应挂 BrowserView');
+    const chips = els.filter((n) => n.props?.['data-action'] === 'sub-tab')
+        .map((n) => n.props['data-sub']);
+    assert.deepEqual(chips, ['browse', 'overview', 'star', 'canvas', 'doctor', 'ledger'], '记忆域应有 6 个二级 chips');
+    const on = els.filter((n) => n.props?.['data-action'] === 'sub-tab' && n.props['data-on'] === '1')
+        .map((n) => n.props['data-sub']);
+    assert.deepEqual(on, ['browse'], '默认选中 browse chip');
+});
+
+test('client.js 域导航事件：sub-tab 代理切子视图，域切换重置 sub 到域首项', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    assert.match(code, /action === 'sub-tab'/, '缺 sub-tab 事件分支');
+    // 域切换必须带 sub 重置（切进无 sub 的域再切回时 sub 不能悬空在别的域的子视图上）
+    assert.match(code, /data-sub|setSub/, '缺 sub 状态接线');
 });
 
 test('client.js 体检 tab：健康度 + findings 排序，advice 原样呈现（只读）', () => {
@@ -692,7 +731,7 @@ test('client.js 体检 tab：健康度 + findings 排序，advice 原样呈现�
             { type: 'pending-stale', severity: 2, detail: '候选池堆积', advice: '跑 candidates' },
         ],
     };
-    const ex = loadClientWithStates(TAB_STATES('doctor', 15, doctorData));
+    const ex = loadClientWithStates(makeStates('doctor', 15, doctorData));
     const els = flattenEls(ex.TaichuPanel());
     const viewEl = els.find((n) => typeof n.type === 'function' && n.type.name === 'DoctorView');
     assert.ok(viewEl, '体检 tab 未渲染 DoctorView');
@@ -727,12 +766,11 @@ const browserLedger = {
 };
 
 test('client.js 统一浏览器：默认 tab=browse 渲染 BrowserView，统计卡+列表+详情齐全（只读）', () => {
-    // useState 顺序：index 16 = browserUI（追加在 canvasData/doctorData 之后）
-    const s = Array(18).fill(null);
-    s[0] = 'browse';
-    s[1] = browserOverview;
-    s[2] = browserLedger;
+    // 5 域导航：browse = memory 域默认子视图（18 位 sub），browserUI 16 位
+    const s = Array(21).fill(null);
+    s[0] = 'memory'; s[1] = browserOverview; s[2] = browserLedger;
     s[16] = { kind: 'all', q: '', sel: null };
+    s[18] = 'browse';
     const ex = loadClientWithStates(s);
     const panelEls = flattenEls(ex.TaichuPanel());
     const viewEl = panelEls.find((n) => typeof n.type === 'function' && n.type.name === 'BrowserView');
@@ -757,7 +795,7 @@ test('client.js 统一浏览器：默认 tab=browse 渲染 BrowserView，统计�
 });
 
 test('client.js 浏览器检索/过滤：q 与 kind 生效，选中态只读不改账', () => {
-    const { BrowserView, browserRows } = loadClientWithStates(Array(18).fill(null));
+    const { BrowserView, browserRows } = loadClientWithStates(Array(21).fill(null));
     const all = browserRows(browserLedger);
     assert.equal(all.length, 2);
     // kind 过滤只看承诺
@@ -772,8 +810,8 @@ test('client.js 浏览器检索/过滤：q 与 kind 生效，选中态只读不�
 
     function ex_browser(ui) {
         // 复用同一份组件，注入不同 browserUI
-        const s = Array(18).fill(null);
-        s[0] = 'browse'; s[1] = browserOverview; s[2] = browserLedger; s[16] = ui;
+        const s = Array(21).fill(null);
+        s[0] = 'memory'; s[1] = browserOverview; s[2] = browserLedger; s[16] = ui; s[18] = 'browse';
         const ex2 = loadClientWithStates(s);
         const v = ex2.TaichuPanel();
         const b = flattenEls(v).find((n) => typeof n.type === 'function' && n.type.name === 'BrowserView');
@@ -800,8 +838,8 @@ test('client.js 浏览器注入足迹条：显示本轮注入来源，内存态�
         available: true,
         entries: [{ session: 's1', n: 3, sources: ['运维笔记#1', '会话:x', '决策:y'], at: 1700000000000 }],
     };
-    const s = Array(19).fill(null);
-    s[0] = 'browse'; s[1] = browserOverview; s[2] = browserLedger; s[16] = { kind: 'all', q: '', sel: null }; s[17] = trace;
+    const s = Array(21).fill(null);
+    s[0] = 'memory'; s[1] = browserOverview; s[2] = browserLedger; s[16] = { kind: 'all', q: '', sel: null }; s[17] = trace; s[18] = 'browse';
     const ex = loadClientWithStates(s);
     const panelEls = flattenEls(ex.TaichuPanel());
     const b = panelEls.find((n) => typeof n.type === 'function' && n.type.name === 'BrowserView');
@@ -811,8 +849,8 @@ test('client.js 浏览器注入足迹条：显示本轮注入来源，内存态�
     assert.ok(els.some((n) => (n.kids ?? []).join('').includes('本轮向模型注入 3 条')), '未显示注入条数');
     assert.ok(els.some((n) => (n.kids ?? []).join('').includes('运维笔记#1')), '未显示注入来源');
     // unavailable 时不显示足迹条（旧宿主降级）
-    const s2 = Array(19).fill(null);
-    s2[0] = 'browse'; s2[1] = browserOverview; s2[2] = browserLedger;
+    const s2 = Array(21).fill(null);
+    s2[0] = 'memory'; s2[1] = browserOverview; s2[2] = browserLedger; s2[18] = 'browse';
     const ex2 = loadClientWithStates(s2);
     const b2 = flattenEls(ex2.TaichuPanel()).find((n) => typeof n.type === 'function' && n.type.name === 'BrowserView');
     const els2 = flattenEls(ex2.BrowserView(b2.props));
@@ -820,7 +858,7 @@ test('client.js 浏览器注入足迹条：显示本轮注入来源，内存态�
 });
 
 test('client.js 浏览器：_revoked 行不复活（P0——撤销行不进现行浏览器视图）', () => {
-    const { browserRows } = loadClientWithStates(Array(18).fill(null));
+    const { browserRows } = loadClientWithStates(Array(21).fill(null));
     const ledger = {
         facts: [
             { rowId: 'f1', entity: '用户', key: 'k1', value: 'v1', turn: 1 },
@@ -906,7 +944,7 @@ test('P2 overview：invalidRows（畸形行显形）+ tokenUsage（用量账）'
 });
 
 test('client.js 星图：80 节点总帽 + 布局模块级缓存（P2 性能）', () => {
-    const { buildStarGraph, __layoutCache } = loadClientWithStates(Array(18).fill(null));
+    const { buildStarGraph, __layoutCache } = loadClientWithStates(Array(21).fill(null));
     // 1000 行 facts → 节点总帽 80（力导向 O(n²)×260 迭代，节点过多卡主线程）
     const big = {
         facts: Array.from({ length: 1000 }, (_, i) => ({ rowId: `f${i}`, entity: `E${i % 50}`, key: `k${i}`, value: `v${i}`, turn: 1 })),
@@ -930,7 +968,7 @@ test('client.js 星图：80 节点总帽 + 布局模块级缓存（P2 性能）'
 });
 
 test('client.js 浏览器：大账本分页 cap（P2——万行不卡 DOM）', () => {
-    const { BrowserView } = loadClientWithStates(Array(19).fill(null));
+    const { BrowserView } = loadClientWithStates(Array(21).fill(null));
     const bigLedger = {
         facts: Array.from({ length: 500 }, (_, i) => ({ rowId: `f${i}`, entity: 'E', key: `k${i}`, value: `v${i}`, turn: i + 1 })),
         cognition: [],
@@ -968,7 +1006,7 @@ test('client.js 体检 tab：渲染能力健康 caps（P2 /capabilities 接线�
         ],
         degraded: ['hybrid'], healthy: ['index', 'lexical'],
     };
-    const ex = loadClientWithStates(TAB_STATES('doctor', 15, doctorData));
+    const ex = loadClientWithStates(makeStates('doctor', 15, doctorData));
     const inner = flattenEls(ex.DoctorView({ data: doctorData }));
     const capRows = inner.filter((n) => n.props?.className === 'tc-cap-row');
     assert.equal(capRows.length, 3, '三能力各一行');
@@ -976,7 +1014,7 @@ test('client.js 体检 tab：渲染能力健康 caps（P2 /capabilities 接线�
     assert.ok(inner.some((n) => (n.kids ?? []).join('').includes('embeddingEnabled=true')), '修法呈现');
     assert.ok(!inner.some((n) => n.type === 'button'), '只读：无写按钮');
     // 无 caps（旧后端）不崩
-    const ex2 = loadClientWithStates(TAB_STATES('doctor', 15, { healthScore: 80, currentTurn: 1, findings: [] }));
+    const ex2 = loadClientWithStates(makeStates('doctor', 15, { healthScore: 80, currentTurn: 1, findings: [] }));
     const inner2 = flattenEls(ex2.DoctorView({ data: { healthScore: 80, currentTurn: 1, findings: [] } }));
     assert.ok(inner2.length > 0, '无 caps 不崩');
 });
