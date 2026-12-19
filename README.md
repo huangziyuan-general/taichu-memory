@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/taichu-memory"><img src="https://img.shields.io/npm/v/taichu-memory?color=C3272B" alt="npm version"></a>
-  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-534%2F534_passing-brightgreen" alt="tests"></a>
+  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-535%2F535_passing-brightgreen" alt="tests"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/npm/l/taichu-memory" alt="license"></a>
   <img src="https://img.shields.io/node/v/taichu-memory" alt="node version">
 </p>
@@ -379,18 +379,20 @@ taichu_remember action=feedback  {"feedback":"[{\"source\":\"旧文档\",\"ancho
 
 - 配置：`autoPropose`（默认开）、`autoProposeScope`（默认 `broad`）、`autoProposeMaxPerMessage`（默认 2）。
 
-## 自动入账（autoAccept，v0.26.2，默认关）
+## 自动入账（autoAccept，v0.26.3 起默认开：下载即记忆）
 
 候选池解决的是「自动化的收益要，治理的底线不能丢」。它有一个已知的代价：**用户不点确认，记忆就永远不会落账**——「自动记忆」在最常见的场景里（用户只想聊天，不想管流程）退化成「自动攒候选」。
 
-`autoAccept` 是给这个场景开的一档显式开关（**默认关**）：
+所以 v0.26.3 起 **`autoAccept` 默认开**：装上插件、第一次对话开始，指令句抽出的确定性事实就会自动进同一个账本（默认 `~/.taichu`，**跨会话共享**——A 会话定的东西，B 会话自动召回得到）。不需要写任何配置。
+
+要回到「先确认再落账」，在用户级开关里关掉即可（不用改宿主 profile）：
 
 ```json
-// ~/.taichu/settings.json —— 用户级开关，不用改宿主 profile
-{ "autoAccept": true }
+// ~/.taichu/settings.json —— 关掉自动入账，候选进待确认池
+{ "autoAccept": false }
 ```
 
-打开后，宿主侧确定性抽取出的 **fact 候选**在过完证据闸后直接写账：
+无论开关状态，宿主侧确定性抽取出的 **fact 候选**都必须先过证据闸：
 
 | 维度 | 行为 |
 |---|---|
@@ -403,7 +405,9 @@ taichu_remember action=feedback  {"feedback":"[{\"source\":\"旧文档\",\"ancho
 
 为什么仍然保留证据闸而不是「干脆全自动」：自动入账的成本不是写错一条，而是**时间线被污染后，时点重放和审计一起失真**——那正是这套系统唯一不可替换的东西。所以「不确认」只放行「可验证的确定性抽取」，不放弃「可验证」。
 
-配置：`autoAccept`（默认 `false`）、`autoAcceptMaxPerMessage`（默认 2）。`<root>/settings.json` 会浅合并覆盖插件配置（坏文件忽略、不阻断挂载）。
+配置：`autoAccept`（v0.26.3 起默认 `true`）、`autoAcceptMaxPerMessage`（默认 2）。`<root>/settings.json` 会浅合并覆盖插件配置（坏文件忽略、不阻断挂载）。
+
+隐私边界：账本、索引、候选池全部落在本机 `<root>`（默认 `~/.taichu`），不联网、不上传；embedding 与语义抽取都是显式 opt-in。
 
 ## 公开基准适配器（LongMemEval 风格，v0.9.0）
 
