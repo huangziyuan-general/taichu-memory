@@ -1,6 +1,7 @@
 // test/auto-accept.test.mjs — v0.26.2 自动入账（autoAccept）验收：
 //   ① 开：确定性 fact 候选不经确认直接落账（origin=auto + 「未经用户确认」备注），仍过证据闸
-//   ② 关（默认）：只进候选池，facts 不增
+//   ② 关（settings.json 显式关）：只进候选池，facts 不增
+//   ⑤ 缺省开（v0.26.3）：下载即记忆，不写任何 settings 也自动入账
 //   ③ 防刷：同值不重复写；单条消息条数封顶
 //   ④ 别名永远不进自动入账（alias 是时间线的锚，改错比不记更毒）
 
@@ -64,11 +65,11 @@ test('autoAccept 开：指令句抽取的事实直接落账（origin=auto，仍�
     }
 });
 
-test('autoAccept 关（默认）：只进候选池，facts 不增', async () => {
+test('autoAccept 显式关：只进候选池，facts 不增', async () => {
     const root = mkdtempSync(join(tmpdir(), 'taichu-autoacc-off-'));
     try {
         const { ctx, listeners } = mockCtx();
-        apply(ctx, { root, panelEnabled: false, autoRecall: false, autoPropose: true, autoProposeScope: 'cue' });
+        apply(ctx, { root, panelEnabled: false, autoRecall: false, autoPropose: true, autoProposeScope: 'cue', autoAccept: false });
         await say(listeners, 's2', '以后部署环境统一用 GKE，别再用 EKS 了');
         assert.equal(factsOf(root).length, 0);
         const cands = readLedger(ledgerPaths(root).candidates).rows;
@@ -108,17 +109,30 @@ test('autoAccept 打开但消息无可抽内容：不写事实、不进候选（
     }
 });
 
-test('<root>/settings.json 覆盖：用户级开关无需改宿主配置', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'taichu-autoacc-overlay-'));
+test('缺省开（下载即记忆）：不写 settings.json 也自动入账', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'taichu-autoacc-default-'));
     try {
-        // 插件配置保持默认（autoAccept=false），用户级 settings.json 打开
-        writeFileSync(join(root, 'settings.json'), JSON.stringify({ autoAccept: true }));
+        // 不写 settings.json，只用插件缺省值
         const { ctx, listeners } = mockCtx();
         apply(ctx, { root, panelEnabled: false, autoRecall: false, autoPropose: true, autoProposeScope: 'cue' });
         await say(listeners, 's6', '记住：值班表的交接时间是每天上午十点');
         const rows = factsOf(root);
-        assert.equal(rows.length, 1, 'settings.json 覆盖应让 autoAccept 生效');
+        assert.equal(rows.length, 1, '缺省应自动入账（autoAccept 默认 true）');
         assert.equal(rows[0].origin, 'auto');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('<root>/settings.json 可关：{"autoAccept": false} 回到候选池', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'taichu-autoacc-overlay-'));
+    try {
+        writeFileSync(join(root, 'settings.json'), JSON.stringify({ autoAccept: false }));
+        const { ctx, listeners } = mockCtx();
+        apply(ctx, { root, panelEnabled: false, autoRecall: false, autoPropose: true, autoProposeScope: 'cue' });
+        await say(listeners, 's7', '记住：值班表的交接时间是每天上午十点');
+        assert.equal(factsOf(root).length, 0, 'settings 关掉后不应自动入账');
+        assert.equal(readLedger(ledgerPaths(root).candidates).rows.length, 1);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

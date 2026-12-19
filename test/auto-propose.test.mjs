@@ -77,7 +77,7 @@ test('hook：user/message 触发抽取，候选落 pending 池且带证据引用
             logger: { info: () => {}, warn: () => {} },
             on: (event, fn) => { handlers[event] = fn; },
         };
-        apply(ctx, { root, autoPropose: true });
+        apply(ctx, { root, autoPropose: true, autoAccept: false });
         assert.equal(typeof handlers['session/event'], 'function');
 
         handlers['session/event']({ id: 'sess-9' }, {
@@ -142,7 +142,7 @@ test('agent/disposed：等在途写落地（fire-and-forget 不丢），并清 p
             logger: { info: () => {}, warn: () => {} },
             on: (event, fn) => { handlers[event] = fn; },
         };
-        apply(ctx, { root, autoPropose: true, noiseGate: true });
+        apply(ctx, { root, autoPropose: true, noiseGate: true, autoAccept: false });
 
         // 触发抽取：IIFE 启动（在途写：索引 upsert + 候选入池）
         handlers['session/event']({ id: 'sess-flush' }, {
