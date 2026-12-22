@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, chmodSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -38,6 +38,23 @@ test('装配：name/inject/Config 形状 + 7 工具 + 1 系统提示段', () => 
         ['taichu_brief', 'taichu_deliberate', 'taichu_entities', 'taichu_facts', 'taichu_index', 'taichu_recall', 'taichu_remember']);
     assert.equal(sections.length, 1);
     assert.equal(sections[0].name, 'tool:taichu-memory');
+});
+
+// root 目录权限（R6 收口）：新建目录 0o700；**已存在目录一个位都不动**——
+// 用户可能有意设 0o755 给备份进程/其他账号读，每次启动静默 chmod 回 0o700 是破坏性行为。
+test('root 目录权限：新建 0o700，已存在目录不被静默改权', () => {
+    const existing = mkdtempSync(join(tmpdir(), 'taichu-perm-exist-'));
+    chmodSync(existing, 0o755); // 用户有意放宽的目录
+    apply(mockCtx().ctx, { root: existing });
+    assert.equal(statSync(existing).mode & 0o777, 0o755, '已存在目录权限必须原样保留');
+
+    const fresh = join(tmpdir(), `taichu-perm-new-${Date.now()}`);
+    try {
+        apply(mockCtx().ctx, { root: fresh });
+        assert.equal(statSync(fresh).mode & 0o777, 0o700, '新建目录收紧到 0o700');
+    } finally {
+        rmSync(fresh, { recursive: true, force: true });
+    }
 });
 
 test('全链路：index → facts 证据闸 → 冲突闸 → 认知 → 承诺 → 召回 upto → 简报', async () => {
