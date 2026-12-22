@@ -67,3 +67,13 @@ test('factsDigest：被 used 过的来源在账本里排前（同一新近度下
     const newOrder = factsDigest(facts, { currentTurn: 20, halfLifeTurns: 100, feedbackRows: fb });
     assert.match(newOrder[0], /b/, `被 used 的来源应提权排前：${newOrder.join(' | ')}`);
 });
+
+test('origin=auto 行在简报排序里降权（R3：未经确认的事实天然比用户确认过的低一档）', () => {
+    // 两条同 turn 同重要度：origin=user vs origin=auto
+    const facts = [
+        { entity: '用户', key: 'user', value: 'u', turn: 1, importance: 50, rowId: 'F1-0', origin: 'user', evidence: { kind: 'asserted', source: 's' } },
+        { entity: '用户', key: 'auto', value: 'a', turn: 1, importance: 50, rowId: 'F2-0', origin: 'auto', evidence: { kind: 'asserted', source: 's' } },
+    ];
+    const order = factsDigest(facts, { currentTurn: 2, halfLifeTurns: 100 });
+    assert.match(order[0], /user/, `user 确认过的应排 auto 前：${order.join(' | ')}`);
+});

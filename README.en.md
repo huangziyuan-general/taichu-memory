@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/taichu-memory"><img src="https://img.shields.io/npm/v/taichu-memory?color=C3272B" alt="npm version"></a>
-  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-546%2F546_passing-brightgreen" alt="tests"></a>
+  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-583%2F583_passing-brightgreen" alt="tests"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/npm/l/taichu-memory" alt="license"></a>
   <img src="https://img.shields.io/node/v/taichu-memory" alt="node version">
 </p>
@@ -267,7 +267,7 @@ A "☰ Taichu" tab in the web-profile right sidebar, eight views (seven read-onl
 | Eval | Run the bundled suite, per-case ✓/✗ |
 | Revocations | Revocation log: who removed which row, why (revoke / redact / purge all audited) |
 
-The node half is a REST API under `/api/taichu/*` with exactly **one write surface**: `POST /candidates` (confirm a pending candidate). Everything else is read-only. Guards: Host allowlist (loopback) + Origin check + fence header; the write endpoint adds a 405 method allowlist and a 64KB JSON-body cap (413). When the `webServer` service is absent (standalone MCP mode) the panel silently degrades and the tools still mount. The client is a hand-written classic script (React from the host module table) — **zero build step, zero dependencies**.
+The node half is a REST API under `/api/taichu/*` with exactly **one ledger write surface**: `POST /candidates` (confirm a pending candidate). There is also `POST /panel-settings`, which writes behavior knobs to `<root>/settings.json` (non-ledger, allowlisted and type-checked, takes effect after restarting dsh). Everything else is read-only. Guards: Host allowlist (loopback) + Origin check + fence header; the write endpoint adds a 405 method allowlist and a 64KB JSON-body cap (413). When the `webServer` service is absent (standalone MCP mode) the panel silently degrades and the tools still mount. The client is a hand-written classic script (React from the host module table) — **zero build step, zero dependencies**.
 
 ## Auto-recall, Candidate Pool, Public Benchmark (v0.9.0+)
 

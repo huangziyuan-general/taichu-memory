@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/taichu-memory"><img src="https://img.shields.io/npm/v/taichu-memory?color=C3272B" alt="npm version"></a>
-  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-546%2F546_passing-brightgreen" alt="tests"></a>
+  <a href="https://github.com/huangziyuan-general/taichu-memory/actions"><img src="https://img.shields.io/badge/tests-583%2F583_passing-brightgreen" alt="tests"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/npm/l/taichu-memory" alt="license"></a>
   <img src="https://img.shields.io/node/v/taichu-memory" alt="node version">
 </p>
@@ -126,6 +126,7 @@ append-only 的**时点世界模型账本**：谁在第 N 轮以为世界是什�
 | PII 校验和精化（v0.26.0） | `refinePiiHits`（mnemon mask.go 的「patterns, checksums, no model」纪律）：bank_card/cn_id_card 命中先过**校验位确认**再打码——卡号走 Luhn（4242… 过、订单号 1234567890123456 不过）、大陆身份证走 GB 11643 mod-11；验不过的候选**降级放行**（订单号/时间戳不再被打码，真卡号照打）；密钥/口令类无校验位可验照旧全信（漏报一条密钥比误报一个订单号贵）。`piiRefine` 缺省关 = 老误报面一字不变 |
 | 承诺程度轴（v0.26.0） | `COMMITMENTS`/`commitmentOf`/`filterRejectedClaims`（cairn claim-qualification 的 commitment 枚举词法版）：一条主张被以什么程度主张——`adopted`（已采纳，现行主张）/`considered`（仅考虑过，简报标「·仅考虑」）/`rejected`（已否决：留痕不删，但读侧摘出所有注入面——否决也是判断，绝不再当现行主张注入）。旧行无字段 = adopted（零漂移）；autoPropose 自动抽的候选在 `commitmentAxis` 开时打 considered（随口偏好 ≠ 拍板决定） |
 | reconfirmation 分型（v0.26.0） | `dependencyWarnings` 把依赖失效分成两型（cairn CONTEXT.md 的 Reconfirmation Suggestion 概念）：前提**改值** = *challenge*（结论可能仍成立，动作是**重新确认**不是撤销，stale 行带 `challenge:true`）；前提**没了** = *broken*（结论失去支撑）。话术跟着分——不把「前提改了」一律当「已失效」（误杀仍成立的结论）。纯加字段（additive），旧断言面 `stale[0].current` 不动 |
+| 轮迹账本（v0.27.0） | `activity`/`makeActivityRow`/`appendActivityRow`（dsh-mnemon turn activity 的宿主侧纪律）：**宿主自动记，不靠模型配合**——每轮自动注入（含零命中）+ 显式检索（taichu_recall/brief query）落 `activity.json`（观察流，FIFO 封顶 2000 行）；只记「读了什么」不判「真用了」（verdict 仍归 feedback）；`usageStats` 第二参接轮迹行，attempts 分母 = feedback ∪ activity——此前谁都不声明 feedback 分母就是残的。`activityLedger` 缺省开，关 = 零写回 v0.28 |
 | `dsh-entry` | DSH 宿主插件壳：7 个 `taichu_*` 工具（remember 含 30 个动作）+ 常驻记忆纪律提示（可选装，库用户零感知） |
 
 索引是派生物——真相永远是账本 + 调用方的文档块，索引删了重跑即得，永不参与一致性判定。
@@ -286,7 +287,7 @@ web profile 右侧栏多一个「☰ 太初」tab，八个视图（七读一写�
 | 评测 | 一键跑随包题集，逐题 ✓/✗ |
 | 撤销 | 撤销日志：谁在什么时候、以什么理由删了哪条（revoke/redact/purge 全留痕） |
 
-节点半是 `/api/taichu/*` 的 REST，**写面只有一条**：`POST /candidates`（确认候选）；其余端点只读。安全：Host 白名单（回环）+ Origin 校验 + fence header，写端点另叠「方法白名单 405 + JSON 体 64KB 上限 413」。挂载进度会写进 `<root>/plugin-boot.json`（`apply-start` → `tools-registered` → `web-queued` → `web-registered`）：面板报 404 时先看它，一眼分清「插件没跑」「工具注册后挂了」还是「webServer 注入没回」。`webServer` 服务缺席（MCP 独立模式）时面板自动哑掉，工具照常——绝不为面板把插件挂成 pending。客户端是手写的经典脚本（React 走宿主模块表），**零构建步骤、零依赖**。
+节点半是 `/api/taichu/*` 的 REST，**账本写面只有一条**：`POST /candidates`（确认候选）；另有 `POST /panel-settings` 写 `<root>/settings.json` 的行为旋钮覆盖层（非账本，白名单 + 类型校验，重启 dsh 生效）；其余端点只读。安全：Host 白名单（回环）+ Origin 校验 + fence header，写端点另叠「方法白名单 405 + JSON 体 64KB 上限 413」。挂载进度会写进 `<root>/plugin-boot.json`（`apply-start` → `tools-registered` → `web-queued` → `web-registered`）：面板报 404 时先看它，一眼分清「插件没跑」「工具注册后挂了」还是「webServer 注入没回」。`webServer` 服务缺席（MCP 独立模式）时面板自动哑掉，工具照常——绝不为面板把插件挂成 pending。客户端是手写的经典脚本（React 走宿主模块表），**零构建步骤、零依赖**。
 
 ## 遗忘通道（撤销 / 擦除 / 物理删除）
 

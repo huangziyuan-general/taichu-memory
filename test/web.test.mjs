@@ -5,12 +5,13 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { createApiHandler, admissionCheck, PREFIX, FENCE_HEADER, writeJson, fail } from '../lib/web.js';
 import { openIndex, upsertChunks } from '../lib/recall.js';
+import { appendActivityRow, makeActivityRow } from '../lib/activity.js';
 
 const FENCE = '1';
 
@@ -71,10 +72,15 @@ async function withServer(t, fn, { getRecallTrace } = {}) {
         return { status: res.status, body: await res.json() };
     };
     const req = async (method, action, { payload = {}, headers = {} } = {}) => {
+        const noOrigin = headers.noOrigin === true;
         const finalHeaders = headers.noFence === true
             ? {}
             : { [FENCE_HEADER]: FENCE, 'content-type': 'application/json', ...headers };
         delete finalHeaders.noFence;
+        delete finalHeaders.noOrigin;
+        // 浏览器 fetch POST 必带 Origin；undici 不自动补（实测），测试手动对齐浏览器行为。
+        // panel-settings 写面要求 Origin 必带——负例用 noOrigin 显式去掉。
+        if (!noOrigin && finalHeaders.origin === undefined) finalHeaders.origin = base;
         const res = await fetch(`${base}${PREFIX}?action=${encodeURIComponent(action)}`, {
             method,
             headers: finalHeaders,
@@ -99,6 +105,45 @@ async function seedLedgers(root) {
         { id: 'P1', subject: 'agent', action: '周五前交迁移报告', createdTurn: 3, dueTurn: 4, status: 'open', note: '' },
     ]));
 }
+
+test('web /ledger 来源会话归因：真 id 直连 > 轮号区间归因 > 无法归因不猜', async (t) => {
+    await withServer(t, async (get, root) => {
+        writeFileSync(join(root, 'facts.json'), JSON.stringify([
+            // source 是真会话 id → 直连（how=source），标题查注册表
+            { turn: 6, now: 't6', entity: '用户', key: '偏好', value: '结论先行', note: '', evidence: { kind: 'quote', source: '会话:session-aaaa1111', quote: '结论' } },
+            // 日期式 source + 轮号 5 > base 2 → 区间归因（how=turn）
+            { turn: 5, now: 't5', entity: '迁移', key: '方案', value: '影子库先行', note: '', evidence: { kind: 'quote', source: '会话:2026-12-17', quote: '影子库' } },
+            // 轮号 2 ≤ base 2 → 会话追踪前的旧账，无法归因 → null
+            { turn: 2, now: 't2', entity: '用户', key: '城市', value: '北京', note: '', evidence: { kind: 'quote', source: 's1', quote: '北京' } },
+        ]));
+        writeFileSync(join(root, 'pledges.json'), JSON.stringify([
+            { id: 'P1', subject: 'agent', action: '交报告', createdTurn: 3, dueTurn: 4, status: 'open', note: '' },
+        ]));
+        writeFileSync(join(root, 'meta.json'), JSON.stringify({ lastTurn: 6, clock: 2, sessions: { 'session-bbbb2222': 2 } }));
+        writeFileSync(join(root, 'sessions.json'), JSON.stringify({
+            version: 1,
+            sessions: {
+                'session-aaaa1111': { title: 'AGI 记忆系统方案分析', lastSeen: '2026-12-21T00:00:00.000Z' },
+                'session-bbbb2222': { title: 'UI 重构', lastSeen: '2026-12-20T00:00:00.000Z' },
+            },
+        }));
+
+        const lg = await get('ledger');
+        assert.equal(lg.body.ok, true);
+        const facts = lg.body.value.facts;
+        const byVal = Object.fromEntries(facts.map((f) => [f.value, f._session]));
+        assert.deepEqual(byVal['结论先行'], { id: 'session-aaaa1111', title: 'AGI 记忆系统方案分析', how: 'source' }, '真 id source 直连注册表标题');
+        assert.deepEqual(byVal['影子库先行'], { id: 'session-bbbb2222', title: 'UI 重构', how: 'turn' }, '日期 source 走轮号区间归因');
+        assert.equal(byVal['北京'], null, '轮号 ≤ 最小 base 的旧账不归因（不猜）');
+        const p = lg.body.value.pledges[0];
+        assert.deepEqual(p._session, { id: 'session-bbbb2222', title: 'UI 重构', how: 'turn' }, '承诺按 createdTurn 归因');
+        // 注册表缺失时归因照常（给 id 不给标题），不 500
+        unlinkSync(join(root, 'sessions.json'));
+        const lg2 = await get('ledger');
+        const f2 = lg2.body.value.facts.find((f) => f.value === '影子库先行');
+        assert.deepEqual(f2._session, { id: 'session-bbbb2222', title: null, how: 'turn' }, '注册表缺失 → id 仍在、title=null');
+    });
+});
 
 test('web 全链路：overview / ledger / factsat / pledges / recall / eval / panel-config', async (t) => {
     await withServer(t, async (get, root) => {
@@ -480,8 +525,10 @@ test('client.js 星图 tab 装配：切到 star 渲染实体图（含 as-of 输�
     let stateIdx = 0;
     // useState 顺序（0-based）：0 tab/1 overview/2 ledger/3 factsat/4 pledges/5 revocations/
     // 6 candidates/7 recallRes/8 evalRes/9 starNode/10 entitiesGraph/11 starLayout/12 err/
-    // 13 busy/14 canvasData/15 doctorData/16 browserUI/17 recallTrace/18 sub/19 conn/20 tick
-    const states = Array(21).fill(null);
+    // 13 busy/14 canvasData/15 doctorData/16 browserUI/17 recallTrace/18 sub/19 conn/20 tick/
+    // 21 panelConfig/22 skillsData/23 cfgNotice/
+    // 21 panelConfig/22 skillsData（配置域，只追加不插中间）
+    const states = Array(24).fill(null);
     states[0] = 'memory'; states[11] = 'force'; states[18] = 'star'; states[19] = true;
     const reactStub = {
         createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
@@ -525,7 +572,7 @@ test('client.js 候选 tab：pending 渲染采纳/拒绝按钮，POST 走 /candi
     };
     // useState 顺序（0-based）：0 tab/…/6 candidates/…/14 canvasData/15 doctorData（详见星图测试的注释）
     // 5 域导航：candidates 是域 key（无 sub），conn=19 位。
-    const states = Array(21).fill(null);
+    const states = Array(24).fill(null);
     states[0] = 'candidates'; states[6] = candidatesData; states[19] = true;
     let stateIdx = 0;
     const reactStub = {
@@ -633,7 +680,7 @@ test('overview.open：子任务全兑现的父不算未决（读侧与 overdue �
 // ── 系统状态首页（panel-reorg）：statusLevel 判定 + StatusView 渲染 ───────────
 
 test('client.js statusLevel：表驱动（红先于黄，缺数据不误报）', () => {
-    const { statusLevel } = loadClientWithStates(Array(21).fill(null));
+    const { statusLevel } = loadClientWithStates(Array(24).fill(null));
     const cases = [
         [{}, undefined, 'green'],
         [null, undefined, 'green'],
@@ -650,7 +697,7 @@ test('client.js statusLevel：表驱动（红先于黄，缺数据不误报）',
     }
 });
 
-test('client.js StatusView：完整 overview 渲染 5 状态卡 + 双分区 + 状态 chip', () => {
+test('client.js StatusView：完整 overview 渲染 4 张大数字卡（设计稿对齐：标题行无状态 chip）', () => {
     const overview = {
         version: '0.26.3',
         currentTurn: 17,
@@ -672,23 +719,31 @@ test('client.js StatusView：完整 overview 渲染 5 状态卡 + 双分区 + �
         invalidRows: { facts: 0, cognition: 0, total: 0 },
     };
     const ex = loadClientWithStates(makeStates('status', 1, overview));
+    // 4th card 召回命中率来自 /eval（随包题集跑分）：懒加载，evalRes 未到时显 '—'
     const els = flattenEls(ex.StatusView({ overview }));
-    assert.equal(els.filter((n) => n.props?.className === 'tc-sc').length, 5, '应有 5 张状态卡');
-    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('v0.26.3')), '记忆引擎卡应显示面板版本');
-    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('事实 12')), '运行时账本卡应显示事实行数');
-    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('未决 2')), '承诺卡应显示未决数');
-    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('待确认 1')), '候选卡应显示待确认数');
-    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('128')), '索引卡应显示块数');
-    // 双分区 + 路径 ~ 缩写 + 状态 chip
-    assert.ok(els.some((n) => n.props?.className === 'tc-sect' && (n.kids ?? []).join('').includes('账本域')), '缺账本域分区');
-    assert.ok(els.some((n) => n.props?.className === 'tc-sect' && (n.kids ?? []).join('').includes('存储域')), '缺存储域分区');
-    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('~/')), '路径应 ~ 缩写');
-    // fixture 里 candidates.pending=1 → statusLevel 判黄 → chip 显示「有异常」（与表驱动规则一致）
-    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('有异常')), 'pending>0 应显示「有异常」chip');
+    const kpis = els.filter((n) => n.props?.className === 'tc-kpi');
+    assert.equal(kpis.length, 4, '设计稿对齐后应有 4 张大数字卡');
+    // kpis 顺序固定：总量 / 候选 / 承诺 / 召回命中率
+    const num = (i) => (flattenEls(kpis[i]).find((n) => n.props?.className === 'num')?.kids ?? []).join('');
+    assert.equal(num(0), '23', '记忆总量 = 事实+认知+承诺+技能');
+    assert.equal(num(1), '1', '候选数来自真值');
+    assert.equal(num(2), '2', '未决数来自真值');
+    assert.equal(num(3), '—', 'evalRes 未到时命中率显 —，不伪造');
+    const withEval = flattenEls(ex.StatusView({ overview, evalRes: { available: true, mode: 'lexical', total: 11, passed: 8, passRate: 8 / 11 } }));
+    const kpis2 = withEval.filter((n) => n.props?.className === 'tc-kpi');
+    assert.equal((flattenEls(kpis2[3]).find((n) => n.props?.className === 'num')?.kids ?? []).join(''), '73%', '命中率来自 evalRes.passRate 真值');
+    assert.ok(withEval.map((n) => (n.kids ?? []).join('')).join(' ').includes('词法基线 8/11'), '副行显示词法基线 passed/total');
+    const badEval = flattenEls(ex.StatusView({ overview, evalRes: { available: false, reason: '随包题集缺失' } }));
+    assert.ok(badEval.map((n) => (n.kids ?? []).join('')).join(' ').includes('随包题集缺失'), '题集不可用时如实显示原因');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('总览')), '标题应为「总览」');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('需要你处理')), '缺待办聚合');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('记忆容量')), '缺容量卡');
+    // 设计稿标题行无状态 chip（v0.29 对齐：chip 已删，statusLevel 函数保留供表驱动测试）
+    assert.ok(!els.some((n) => n.props?.className?.includes('tc-statchip')), '标题行不该再有状态 chip');
 });
 
-test('client.js StatusView：全健康 overview 显示「系统正常」chip（绿态正面断言）', () => {
-    const ex = loadClientWithStates(Array(21).fill(null));
+test('client.js StatusView：标题行不再渲染状态 chip（设计稿对齐，异常可见性下沉到待办/容量卡）', () => {
+    const ex = loadClientWithStates(Array(24).fill(null));
     const green = {
         version: '0.26.3', root: '/tmp/root',
         ledgers: { candidates: { pending: 0 }, pledges: { open: 0, overdue: 0 } },
@@ -697,17 +752,16 @@ test('client.js StatusView：全健康 overview 显示「系统正常」chip（�
         invalidRows: { total: 0 },
     };
     const els = flattenEls(ex.StatusView({ overview: green }));
-    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('系统正常')), '全绿应显示「系统正常」');
-    assert.ok(els.some((n) => n.props?.className === 'tc-statchip' && !(n.props.className ?? '').includes('warn')), '绿态 chip 不带 warn');
+    assert.ok(!els.some((n) => n.props?.className?.includes('tc-statchip')), '全绿态也不渲染 chip');
 });
 
 test('client.js StatusView：overview 为 null 显示占位，version 为 null 不崩', () => {
-    const { StatusView } = loadClientWithStates(Array(21).fill(null));
+    const { StatusView } = loadClientWithStates(Array(24).fill(null));
     const empty = flattenEls(StatusView({ overview: null }));
     assert.ok(empty.some((n) => (n.kids ?? []).join('').includes('读取系统状态…')), '缺数据应显示占位');
-    assert.equal(empty.filter((n) => n.props?.className === 'tc-sc').length, 0, '无数据不该渲染状态卡');
+    assert.equal(empty.filter((n) => n.props?.className === 'tc-kpi').length, 0, '无数据不该渲染数字卡');
     const noVer = flattenEls(StatusView({ overview: { version: null, ledgers: {}, index: null, storage: null, root: '/tmp/root' } }));
-    assert.ok(noVer.some((n) => (n.kids ?? []).join('').includes('v—')), '版本缺失应显示 v— 不崩');
+    assert.ok(noVer.some((n) => n.props?.className === 'tc-kpi'), '版本号缺席也不该崩，仍渲染 4 张卡');
 });
 
 // ── 顶栏（panel-reorg）：路径 pill + 连接点 + 刷新 ────────────────────────────
@@ -721,7 +775,7 @@ test('client.js 系统状态首页：落地 tab=status 触发 overview 取数（
     let stateIdx = 0;
     const effects = [];
     const setterCalls = [];
-    const states = Array(21).fill(null);
+    const states = Array(24).fill(null);
     states[0] = 'status'; states[19] = true;
     const reactStub = {
         createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
@@ -753,6 +807,28 @@ test('client.js 系统状态首页：落地 tab=status 触发 overview 取数（
     }
 });
 
+test('client.js TaichuMainView：宽度/高度自适应，切到内容少的 tab 不塌', () => {
+    const ex = loadClientWithStates(makeStates('status'));
+    const main = resolveVNode(ex.TaichuMainView());
+    assert.equal(main.props.style.width, '100%', '外层必须 width:100%，否则宿主 flex 里 shrink-to-fit');
+    assert.equal(main.props.style.height, '100%');
+    assert.equal(main.props.style.display, 'flex', '外层 flex column 才能让内层撑满高度');
+    const inner = flattenEls(main).find((n) => n !== main && n.type === 'div');
+    assert.equal(inner.props.style.width, '100%');
+    assert.equal(inner.props.style.maxWidth, 'none', 'panel-config 未到时默认不限宽（四边留白靠可配边距）');
+    assert.equal(inner.props.style.flex, '1', '内层 flex:1 撑满剩余高度');
+    assert.equal(main.props.style.padding, '12px 12px 12px 12px', 'panel-config 未到时四边默认 12px');
+    // v0.29.1 修复锁：宿主全局无 border-box 时，width:100%+padding 会把右 padding 推出视口
+    // （表现恰好是「距右边框怎么调都看不见」）——两层容器必须显式 box-sizing:border-box。
+    assert.equal(main.props.style.boxSizing, 'border-box', '外层缺 border-box → 右边距失效');
+    const innerBox = flattenEls(main).find((n) => n !== main && n.type === 'div');
+    assert.equal(innerBox.props.style.boxSizing, 'border-box', '内层缺 border-box → 限宽+minWidth 失效');
+    assert.equal(innerBox.props.style.minWidth, 0, '内层 minWidth:0 防 flex min-content 撑爆');
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    assert.match(code, /\[data-taichu-panel\]\{[^}]*flex:1/, '根容器必须 flex:1，否则高度传不到 shell');
+    assert.match(code, /\.tc-shell\{[^}]*flex:1/, 'shell 必须 flex:1，否则召回页高度塌成 420px');
+});
+
 test('client.js 顶栏：路径 pill（~ 缩写）+ 连接点 + 刷新按钮', () => {
     const overview = { version: '0.26.3', root: '/Users/x/.workbuddy/memory', ledgers: {} };
     const ex = loadClientWithStates(makeStates('status', 1, overview));
@@ -762,15 +838,23 @@ test('client.js 顶栏：路径 pill（~ 缩写）+ 连接点 + 刷新按钮', (
     const inside = flattenEls(head);
     assert.ok(inside.some((k) => k.props?.['data-action'] === 'panel-refresh'), '缺刷新按钮');
     assert.ok(inside.some((k) => (k.kids ?? []).join('').includes('~/')), '路径 pill 应 ~ 缩写');
+    // 顶栏不能秃：logo（豆包矢量）+ 英文副标题，与设计稿一致
+    const full = flattenEls(resolveVNode(ex.TaichuPanel()));
+    const glyph = full.find((k) => k.props?.className === 'taichu-glyph');
+    assert.ok(glyph, '顶栏缺 logo 图标');
+    assert.equal(glyph.props.viewBox, '0 0 722 722', 'logo 应为豆包原稿矢量');
+    assert.ok(full.some((k) => (k.kids ?? []).join('').includes('MEMORY CONSOLE')), '顶栏缺副标题');
     // 连接点：err=null（makeStates 默认）→ 无 off 类
     const dot = inside.find((k) => /tc-dot/.test(k.props?.className ?? ''));
     assert.ok(dot, '缺连接点');
     assert.ok(!dot.props.className.includes('off'), '无错误态时连接点应绿');
+    assert.ok(inside.some((k) => (k.kids ?? []).join('').includes('已连接')), '顶栏应显示连接态文字（设计稿）');
+    assert.ok(!inside.some((k) => k.props?.className === 'tc-phead-ver'), '版本号已下沉 rail 底部，顶栏不重复');
 });
 
 test('client.js 顶栏：错误态连接点转红（err 非空 → off 类）', () => {
     // 直接喂 err=12（index 12）模拟错误态
-    const s = Array(21).fill(null);
+    const s = Array(24).fill(null);
     s[0] = 'status'; s[1] = { version: '0.26.3', root: '/tmp/root', ledgers: {} }; s[12] = '索引不可用'; s[19] = true;
     const ex2 = loadClientWithStates(s);
     const els = flattenEls(ex2.TaichuPanel());
@@ -811,13 +895,21 @@ function flattenEls(v, out = []) {
     (v.kids ?? []).forEach((x) => flattenEls(x, out));
     return out;
 }
+// 函数组件不展开就拿不到内部 svg：递归 resolve 一次（这些纯展示组件无 hooks）
+function resolveVNode(v) {
+    if (Array.isArray(v)) return v.map(resolveVNode);
+    if (!v || typeof v !== 'object' || !v.type) return v;
+    if (typeof v.type === 'function') return resolveVNode(v.type(v.props || {}));
+    return { ...v, kids: (v.kids ?? []).map(resolveVNode) };
+}
 
 // useState 顺序（14/15 位是 canvasData/doctorData，见上面的注释）。
-// 5 域导航（panel-reorg）：tab 只收 5 个域 key（status/memory/pledges/candidates/recall），
-// 域内子视图走 sub（18 位）；makeStates 把旧「视图名」翻译成 (domain, sub) 双槽。
-const VIEW_DOMAIN = { browse: 'memory', overview: 'memory', star: 'memory', canvas: 'memory', doctor: 'memory', ledger: 'memory', pledges: 'pledges', revocations: 'pledges', candidates: 'candidates', recall: 'recall', eval: 'recall', status: 'status' };
+// 域导航（v0.28 五入口）：tab 收 5 个入口 key（status/memory/govern/recall/system），
+// 域内子视图走 sub（18 位）；makeStates 把「视图名」翻译成 (domain, sub) 双槽。
+// 注意：总览域 key 仍是 status（无 sub，view=tab）；overview/ledger 是废弃子视图，保留映射供旧测试直调组件。
+const VIEW_DOMAIN = { browse: 'memory', overview: 'memory', star: 'memory', canvas: 'memory', doctor: 'system', ledger: 'memory', pledges: 'govern', revocations: 'govern', candidates: 'govern', recall: 'recall', eval: 'recall', status: 'status', storage: 'system', skills: 'system' };
 const makeStates = (view, slot, payload) => {
-    const s = Array(21).fill(null);
+    const s = Array(24).fill(null);
     s[0] = VIEW_DOMAIN[view];
     s[18] = VIEW_DOMAIN[view] !== view ? view : null;
     s[19] = true; // conn
@@ -849,17 +941,17 @@ test('client.js 画布 tab：渲染 Mermaid + 节点追溯表，带派生物声�
     assert.match(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), /canvas:\s*'画布'/);
 });
 
-// ── 5 域导航（panel-reorg）：一级域按钮 + 域内 sub-tab chips ─────────────────
+// ── 域导航（panel-reorg + 配置域）：一级域按钮 + 域内 sub-tab chips ─────────────
 
-test('client.js 5 域导航：status 域渲染 5 个一级域按钮', () => {
+test('client.js 域导航：渲染 5 个一级域按钮（左 rail）', () => {
     const ex = loadClientWithStates(makeStates('status'));
     const els = flattenEls(ex.TaichuPanel());
     const doms = els.filter((n) => n.props?.['data-action'] === 'tab')
         .map((n) => n.props['data-tab']);
-    assert.deepEqual(doms, ['status', 'memory', 'pledges', 'candidates', 'recall'], '一级导航应是 5 个域 key');
+    assert.deepEqual(doms, ['status', 'memory', 'govern', 'recall', 'system'], '一级导航应是 5 个域 key');
 });
 
-test('client.js 记忆域：默认 sub=browse 渲染 BrowserView + 6 个 sub-tab chips', () => {
+test('client.js 记忆域：默认 sub=browse 渲染 BrowserView + 3 个 sub-tab chips', () => {
     const overview = { ...browserOverview, currentTurn: 3 };
     const ex = loadClientWithStates(makeStates('browse', 1, overview));
     const els = flattenEls(ex.TaichuPanel());
@@ -867,10 +959,25 @@ test('client.js 记忆域：默认 sub=browse 渲染 BrowserView + 6 个 sub-tab
     assert.ok(b, '记忆域默认子视图应挂 BrowserView');
     const chips = els.filter((n) => n.props?.['data-action'] === 'sub-tab')
         .map((n) => n.props['data-sub']);
-    assert.deepEqual(chips, ['browse', 'overview', 'star', 'canvas', 'doctor', 'ledger'], '记忆域应有 6 个二级 chips');
+    assert.deepEqual(chips, ['browse', 'star', 'canvas'], '记忆域应有 3 个二级 chips');
     const on = els.filter((n) => n.props?.['data-action'] === 'sub-tab' && n.props['data-on'] === '1')
         .map((n) => n.props['data-sub']);
     assert.deepEqual(on, ['browse'], '默认选中 browse chip');
+});
+
+test('client.js 左 rail：5 个域图标按 DOMAINS.icon 映射，不全部 fallback 田字格', () => {
+    const ex = loadClientWithStates(makeStates('status'));
+    const els = flattenEls(resolveVNode(ex.TaichuPanel()));
+    const rail = els.find((n) => n.props?.className === 'tc-rail');
+    assert.ok(rail, '缺左 rail');
+    const btns = flattenEls(rail).filter((n) => n.type === 'button');
+    assert.equal(btns.length, 5, '左 rail 应有 5 个域按钮');
+    const firstPaths = btns.map((b) => {
+        const svg = flattenEls(b).find((n) => n.type === 'svg');
+        assert.ok(svg, '域按钮缺图标 svg');
+        return flattenEls(svg).find((n) => n.type === 'path')?.props?.d;
+    });
+    assert.equal(new Set(firstPaths).size, 5, `5 个域图标应各不相同，实际 ${JSON.stringify(firstPaths)}`);
 });
 
 test('client.js 域导航事件：sub-tab 代理切子视图，域切换重置 sub 到域首项', () => {
@@ -917,14 +1024,16 @@ const browserOverview = {
 };
 const browserLedger = {
     facts: [{ rowId: 'F1-0', entity: '用户', key: '记忆偏好', value: '自动记忆', turn: 17,
-        importance: 85, clock: 1, evidence: { source: '会话:x', quote: '不能自动记忆吗' } }],
+        ts: '2026-12-17T05:06:22.059Z',
+        importance: 85, clock: 1, evidence: { source: '会话:2026-12-17', quote: '不能自动记忆吗' },
+        _session: { id: 'session-1a064b61-cbc6-48cf-877a-29d7a6d21761', title: 'AGI 记忆系统方案分析', how: 'turn' } }],
     cognition: [],
     pledges: [{ rowId: 'P1-0', id: 'P1', subject: 'ship v2', action: 'ship', createdTurn: 12, status: 'open' }],
 };
 
 test('client.js 统一浏览器：默认 tab=browse 渲染 BrowserView，统计卡+列表+详情齐全（只读）', () => {
     // 5 域导航：browse = memory 域默认子视图（18 位 sub），browserUI 16 位
-    const s = Array(21).fill(null);
+    const s = Array(24).fill(null);
     s[0] = 'memory'; s[1] = browserOverview; s[2] = browserLedger;
     s[16] = { kind: 'all', q: '', sel: null };
     s[18] = 'browse';
@@ -952,9 +1061,21 @@ test('client.js 统一浏览器：默认 tab=browse 渲染 BrowserView，统计�
 });
 
 test('client.js 浏览器检索/过滤：q 与 kind 生效，选中态只读不改账', () => {
-    const { BrowserView, browserRows } = loadClientWithStates(Array(21).fill(null));
+    const { BrowserView, browserRows } = loadClientWithStates(Array(24).fill(null));
     const all = browserRows(browserLedger);
     assert.equal(all.length, 2);
+    // 写入可读性：列表轮次 chip 带短日期，详情字段表有「写入时间」和口语化来源
+    const factRow = all.find((r) => r.kind === 'facts');
+    assert.equal(factRow.when, '12-17', 'facts 行应带写入短日期（本地时区）');
+    assert.ok((factRow.fields.map((f) => f.join(':'))).join('|').includes('写入时间'), '详情应有写入时间字段');
+    const human = factRow.fields.find((f) => f[0] === '来源');
+    assert.equal(human[1], '2026-12-17 的会话', '来源「会话:2026-12-17」应格式化为口语');
+    // 来源会话归因展示：详情字段给「标题(短id)」，列表 chip 出会话名；无 _session 的行不造假
+    const sess = factRow.fields.find((f) => f[0] === '来源会话');
+    assert.equal(sess[1], '「AGI 记忆系统方案分析」(1a064b61)', '详情应显示会话标题 + 8 位短 id');
+    assert.equal(factRow.session, '「AGI 记忆系统方案分析」(1a064b61)', '列表行应带会话标注');
+    const pledgeRow = all.find((r) => r.kind === 'pledges');
+    assert.equal(pledgeRow.session, null, '无 _session 的行不伪造会话标注');
     // kind 过滤只看承诺
     const elsP = flattenEls(ex_browser({ kind: 'pledges', q: '', sel: null }));
     assert.equal(elsP.filter((n) => n.props?.className === 'tc-brow').length, 1, '承诺过滤应剩 1 条');
@@ -967,7 +1088,7 @@ test('client.js 浏览器检索/过滤：q 与 kind 生效，选中态只读不�
 
     function ex_browser(ui) {
         // 复用同一份组件，注入不同 browserUI
-        const s = Array(21).fill(null);
+        const s = Array(24).fill(null);
         s[0] = 'memory'; s[1] = browserOverview; s[2] = browserLedger; s[16] = ui; s[18] = 'browse';
         const ex2 = loadClientWithStates(s);
         const v = ex2.TaichuPanel();
@@ -987,15 +1108,34 @@ test('web /recall-trace：注入 getRecallTrace 后返回 entries，GET 只读',
         assert.equal(rt.body.value.available, true);
         assert.equal(rt.body.value.entries.length, 1);
         assert.equal(rt.body.value.entries[0].sources[0], '运维笔记#1');
+        // v0.29.0：无轮迹账本时 activity 如实为空（不伪造）
+        assert.deepEqual(rt.body.value.activity, { count: 0, entries: [] });
     }, { getRecallTrace: () => entries });
 });
 
-test('client.js 浏览器注入足迹条：显示本轮注入来源，内存态不写账本', () => {
+test('web /recall-trace：落盘轮迹入响应（count + 最近 40 行，新→旧）', async (t) => {
+    await withServer(t, async (get, root) => {
+        for (let i = 1; i <= 3; i += 1) {
+            await appendActivityRow(root, makeActivityRow({ kind: 'inject', sessionId: 's1', query: `q${i}`, sources: [`部署环境#${i}`], injected: true }));
+        }
+        await appendActivityRow(root, makeActivityRow({ kind: 'recall', tool: 'taichu_recall', query: '显式查', sources: [] }));
+        const rt = await get('recall-trace');
+        assert.equal(rt.status, 200);
+        assert.equal(rt.body.value.activity.count, 4, '落盘行数如实上报');
+        const view = rt.body.value.activity.entries;
+        assert.equal(view.length, 4);
+        assert.equal(view[0].tool, 'taichu_recall', '新→旧：最新一行在最前');
+        assert.equal(view[1].query, 'q3');
+    });
+});
+
+test('client.js 浏览器注入足迹条：显示本轮注入来源与落账状态', () => {
     const trace = {
         available: true,
         entries: [{ session: 's1', n: 3, sources: ['运维笔记#1', '会话:x', '决策:y'], at: 1700000000000 }],
+        activity: { count: 42, entries: [] },
     };
-    const s = Array(21).fill(null);
+    const s = Array(24).fill(null);
     s[0] = 'memory'; s[1] = browserOverview; s[2] = browserLedger; s[16] = { kind: 'all', q: '', sel: null }; s[17] = trace; s[18] = 'browse';
     const ex = loadClientWithStates(s);
     const panelEls = flattenEls(ex.TaichuPanel());
@@ -1005,8 +1145,9 @@ test('client.js 浏览器注入足迹条：显示本轮注入来源，内存态�
     assert.ok(els.some((n) => n.props?.className === 'tc-trace'), '缺注入足迹条');
     assert.ok(els.some((n) => (n.kids ?? []).join('').includes('本轮向模型注入 3 条')), '未显示注入条数');
     assert.ok(els.some((n) => (n.kids ?? []).join('').includes('运维笔记#1')), '未显示注入来源');
+    assert.ok(els.some((n) => (n.kids ?? []).join('').includes('已落账 42 行')), '未显示轮迹落账行数');
     // unavailable 时不显示足迹条（旧宿主降级）
-    const s2 = Array(21).fill(null);
+    const s2 = Array(24).fill(null);
     s2[0] = 'memory'; s2[1] = browserOverview; s2[2] = browserLedger; s2[18] = 'browse';
     const ex2 = loadClientWithStates(s2);
     const b2 = flattenEls(ex2.TaichuPanel()).find((n) => typeof n.type === 'function' && n.type.name === 'BrowserView');
@@ -1015,7 +1156,7 @@ test('client.js 浏览器注入足迹条：显示本轮注入来源，内存态�
 });
 
 test('client.js 浏览器：_revoked 行不复活（P0——撤销行不进现行浏览器视图）', () => {
-    const { browserRows } = loadClientWithStates(Array(21).fill(null));
+    const { browserRows } = loadClientWithStates(Array(24).fill(null));
     const ledger = {
         facts: [
             { rowId: 'f1', entity: '用户', key: 'k1', value: 'v1', turn: 1 },
@@ -1101,7 +1242,7 @@ test('P2 overview：invalidRows（畸形行显形）+ tokenUsage（用量账）'
 });
 
 test('client.js 星图：80 节点总帽 + 布局模块级缓存（P2 性能）', () => {
-    const { buildStarGraph, __layoutCache } = loadClientWithStates(Array(21).fill(null));
+    const { buildStarGraph, __layoutCache } = loadClientWithStates(Array(24).fill(null));
     // 1000 行 facts → 节点总帽 80（力导向 O(n²)×260 迭代，节点过多卡主线程）
     const big = {
         facts: Array.from({ length: 1000 }, (_, i) => ({ rowId: `f${i}`, entity: `E${i % 50}`, key: `k${i}`, value: `v${i}`, turn: 1 })),
@@ -1125,7 +1266,7 @@ test('client.js 星图：80 节点总帽 + 布局模块级缓存（P2 性能）'
 });
 
 test('client.js 浏览器：大账本分页 cap（P2——万行不卡 DOM）', () => {
-    const { BrowserView } = loadClientWithStates(Array(21).fill(null));
+    const { BrowserView } = loadClientWithStates(Array(24).fill(null));
     const bigLedger = {
         facts: Array.from({ length: 500 }, (_, i) => ({ rowId: `f${i}`, entity: 'E', key: `k${i}`, value: `v${i}`, turn: i + 1 })),
         cognition: [],
@@ -1174,4 +1315,520 @@ test('client.js 体检 tab：渲染能力健康 caps（P2 /capabilities 接线�
     const ex2 = loadClientWithStates(makeStates('doctor', 15, { healthScore: 80, currentTurn: 1, findings: [] }));
     const inner2 = flattenEls(ex2.DoctorView({ data: { healthScore: 80, currentTurn: 1, findings: [] } }));
     assert.ok(inner2.length > 0, '无 caps 不崩');
+});
+
+// ── 配置域（v0.27.0，对标 dsh-mnemon 配置面）：只读快照 + 技能视图 + 对话回执 ──
+
+test('web /panel-config：旋钮白名单 + 存储状态 + 备份指纹（零写、无 apiKey 泄漏）', async (t) => {
+    await withServer(t, async (get, root, post, req) => {
+        const r = await get('panel-config');
+        assert.equal(r.status, 200);
+        const v = r.body.value;
+        assert.equal(v.autoOpenPanel, true, '旋钮呈现');
+        assert.equal(v.version, '0.0.0-test');
+        assert.equal(v.autoRecall, true, '未注入的旋钮走安全默认（autoRecall 缺省开，与 dsh 一致）');
+        // 生产 resolveConfig 是 `autoAccept = c.autoAccept !== false`（缺省开），panelConfigView
+        // 必须同口径（!== false）；旧断言「缺省关」测的是 mock 路径，与生产相反。
+        assert.equal(v.autoAccept, true, 'autoAccept 缺省开（与 resolveConfig !== false 一致）');
+        // P2#9：后端 SETTINGS_FIELDS 允许改 autoProposeScope，视图必须回显（否则前端改不了/看不见）
+        assert.equal(v.autoProposeScope, 'broad', '抽取范围默认 broad（与 resolveConfig 一致）');
+        // dsh-entry 的 createApiHandler 白名单必须递这个字段（生产面板才可见）
+        const entry = readFileSync(new URL('../lib/dsh-entry.js', import.meta.url), 'utf8');
+        assert.match(entry, /autoProposeScope:\s*config\.autoProposeScope/, 'dsh-entry 面板配置白名单含 autoProposeScope');
+        assert.ok(v.root, '带账本目录');
+        assert.ok(v.storage && typeof v.storage.engine === 'string', '带存储引擎');
+        assert.ok(v.index && typeof v.index.available === 'boolean', '带索引状态');
+        assert.ok(v.ledgerRows && typeof v.ledgerRows.facts === 'number', '带各账行数');
+        assert.ok(v.backup && v.backup.format === 'taichu-capsule', '带备份格式');
+        assert.ok(v.backup.commands.pack.includes('capsule.mjs pack'), '带打胶囊命令');
+        assert.ok(v.backup.commands.unpack.includes('capsule.mjs unpack'), '带解包命令');
+        assert.ok(v.backup.snapshotDigest && typeof v.backup.snapshotDigest === 'string', '带快照指纹');
+        assert.ok(!JSON.stringify(v).includes('apiKey'), '不泄漏 apiKey');
+        // 写面红线：配置页与技能页都只读，POST 一律 405
+        const p1 = await req('POST', 'panel-config', { payload: { autoOpenPanel: false } });
+        assert.equal(p1.status, 405, '配置页不可写');
+        const p2 = await req('POST', 'skills', { payload: { name: 'x' } });
+        assert.equal(p2.status, 405, '技能页不可写');
+    });
+});
+
+test('web /skills：只读视图 latest + crystallizable，零写', async (t) => {
+    await withServer(t, async (get, root) => {
+        const { writeFileSync } = await import('node:fs');
+        writeFileSync(join(root, 'skills.json'), JSON.stringify([
+            { id: 'K1', name: '迁移', goal: '迁库', steps: ['备份', '影子跑', '灰度'], outcome: 'success', turn: 1, ts: 't1' },
+            { id: 'K2', name: '迁移', goal: '迁库', steps: ['备份', '影子跑', '灰度'], outcome: 'success', turn: 2, ts: 't2' },
+            { id: 'K3', name: '迁移', goal: '迁库', steps: ['备份', '影子跑', '灰度'], outcome: 'success', turn: 3, ts: 't3' },
+        ]));
+        const r = await get('skills');
+        assert.equal(r.status, 200);
+        const v = r.body.value;
+        assert.equal(v.total, 3, '原始行数');
+        assert.equal(v.latest.length, 1, '同名折叠成最新一版');
+        assert.equal(v.latest[0].uses, 3, '复用次数从全部行算');
+        assert.equal(v.crystallizable.length, 1, '达到阈值进可结晶建议');
+        assert.ok(v.crystallizable[0].advice.includes('固化'), '建议文案');
+        assert.ok(v.note.includes('只读'), '声明只读');
+    });
+});
+
+test('client.js ConfigView：旋钮可编辑（checkbox/number + 保存按钮），存储备份仍只读', () => {
+    const data = {
+        autoOpenPanel: true, autoRecall: true, autoRecallHits: 3, autoRecallChars: 800,
+        autoRecallMinRatio: 0.18, autoPropose: true, autoProposeSemantic: false,
+        autoProposeMaxPerMessage: 2, autoAccept: false, autoAcceptMaxPerMessage: 2,
+        embeddingEnabled: false, minHitRatio: 0.25, retentionTurns: 0,
+        root: '/Users/x/.taichu', settingsPath: '/Users/x/.taichu/settings.json',
+        storage: { engine: 'json', sqliteAvailable: true, maxLedgerRows: 12, suggested: false },
+        index: { available: true, chunks: 5, vectors: 0, mode: 'lexical' },
+        ledgerRows: { facts: 2, skills: 3 },
+        backup: { format: 'taichu-capsule', version: 1, snapshotDigest: 'abcdef1234567890', commands: { pack: 'node scripts/capsule.mjs pack --root X', unpack: 'node scripts/capsule.mjs unpack ...' }, note: '本地 CLI' },
+    };
+    const ex = loadClientWithStates(makeStates('status'));
+    const inner = flattenEls(ex.ConfigView({ data }));
+    const text = inner.map((n) => (n.kids ?? []).join('')).join(' ');
+    const inputs = inner.filter((n) => n.type === 'input');
+    const boxes = inputs.filter((n) => n.props?.type === 'checkbox');
+    const nums = inputs.filter((n) => n.props?.type === 'number');
+    assert.equal(boxes.length, 5, '5 个布尔开关');
+    assert.equal(nums.length, 12, '12 个数值旋钮（7 行为 + 5 面板布局）');
+    const uiKeys = ['panelMarginLeft', 'panelMarginRight', 'panelMarginTop', 'panelMarginBottom', 'panelMaxWidth'];
+    assert.ok(uiKeys.every((k) => nums.some((n) => n.props['data-cfg-key'] === k)), '5 个面板布局旋钮（四边边距+限宽）');
+    assert.ok(boxes.every((n) => typeof n.props['data-cfg-key'] === 'string'), '每个输入带 data-cfg-key');
+    assert.equal(boxes.find((n) => n.props['data-cfg-key'] === 'autoRecall')?.props.defaultChecked, true, '开关呈现当前值');
+    assert.equal(boxes.find((n) => n.props['data-cfg-key'] === 'autoAccept')?.props.defaultChecked, false, '关闭项不误勾');
+    assert.equal(nums.find((n) => n.props['data-cfg-key'] === 'autoRecallHits')?.props.defaultValue, 3, '数值呈现当前值');
+    assert.ok(inner.some((n) => n.props?.['data-action'] === 'cfg-save'), '保存按钮');
+    // P2#9：autoProposeScope 后端 SETTINGS_FIELDS 已允许改，前端必须暴露（否则用户改不了）
+    const sels = flattenEls(inner.filter((n) => n.type === 'select'));
+    assert.equal(sels.filter((n) => n.type === 'select').length, 1, '1 个下拉（枚举旋钮用 select）');
+    const sel = sels.find((n) => n.type === 'select');
+    assert.equal(sel.props['data-cfg-key'], 'autoProposeScope', '抽取范围旋钮');
+    assert.equal(sel.props.defaultValue, 'broad', '呈现当前值');
+    assert.deepEqual(sels.filter((n) => n.type === 'option').map((n) => n.props.value), ['cue', 'broad'], '两档可选');
+    // cfg-save 必须识别 select（枚举走字符串），否则被数字收口打成 NaN 拒存
+    const src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    const saveIdx = src.indexOf("action === 'cfg-save'");
+    assert.ok(saveIdx > 0, 'cfg-save 分支存在');
+    assert.match(src.slice(saveIdx, saveIdx + 1400), /tagName === 'SELECT'/, 'cfg-save 识别 select 走字符串');
+    assert.ok(text.includes('重启 dsh 生效'), '如实提示不热更新');
+    assert.ok(text.includes('abcdef123456') && text.includes('capsule.mjs pack'), '备份区仍只读呈现');
+    assert.ok(!text.includes('自动入账已开'), 'autoAccept=false 不出风险警告');
+    const on = flattenEls(ex.ConfigView({ data: { ...data, autoAccept: true } }));
+    const onText = on.map((n) => (n.kids ?? []).join('')).join(' ');
+    assert.ok(onText.includes('不经确认直接落账'), 'autoAccept=true 出风险警告');
+    // P2#10：resolveConfig 有 `if (c.autoAccept) c.autoPropose = true`——警告必须如实说联动，
+    // 否则用户关了 autoPropose 保存，重启被拉回 true，UI 与生效值不一致且无从知晓。
+    assert.ok(onText.includes('联动'), '警告如实提示 autoAccept 会强制打开自动抽取（联动）');
+    assert.ok(flattenEls(ex.ConfigView({ data: null })).length > 0, 'null 不崩');
+});
+
+test('client.js SkillsView：KPI + 成功率条 + 步骤 chip + 结晶建议，纯只读', () => {
+    const data = {
+        total: 4,
+        latest: [
+            { id: 'K1', name: '迁库', goal: '迁库', steps: ['备份', '灰度'], outcome: 'success', version: 2, uses: 3, successCount: 3, lastTurn: 5 },
+            { id: 'K2', name: '排查', goal: '查超时', steps: ['看日志', '抓包'], outcome: 'failure', version: 1, uses: 2, successCount: 0, lastTurn: 3 },
+        ],
+        crystallizable: [{ name: '迁库', advice: '用过 3 次，值得固化' }],
+    };
+    const ex = loadClientWithStates(makeStates('status'));
+    const inner = flattenEls(ex.SkillsView({ data }));
+    const text = inner.map((n) => (n.kids ?? []).join('')).join(' ');
+    assert.equal(inner.filter((n) => n.props?.className === 'tc-skill-kpi').length, 4, '4 个 KPI 卡');
+    assert.ok(text.includes('累计复用') && text.includes('5次'), 'KPI 汇总全部执行行');
+    assert.equal(inner.filter((n) => n.props?.className === 'tc-skill-card').length, 2, '技能卡按条渲染');
+    const bars = inner.filter((n) => n.props?.className === 'tc-skill-bar');
+    assert.ok(bars.length >= 2, '每条技能带成功率条');
+    const fills = inner.filter((n) => n.type === 'i');
+    assert.ok(fills.some((n) => n.props?.style?.width === '100%'), '成功技能满格');
+    assert.ok(fills.some((n) => n.props?.style?.width === '0%'), '失败技能空条');
+    const steps = inner.filter((n) => n.props?.className === 'tc-skill-step');
+    assert.deepEqual(steps.map((n) => (n.kids ?? []).join('')), ['备份', '灰度', '看日志', '抓包'], '步骤拆成 chip');
+    assert.ok(text.includes('值得固化'), '结晶建议呈现');
+    assert.ok(!inner.some((n) => n.type === 'button' || n.type === 'input'), '纯只读');
+    const empty = flattenEls(ex.SkillsView({ data: { total: 0, latest: [], crystallizable: [] } }));
+    assert.ok(empty.some((n) => (n.kids ?? []).join('').includes('还没记过技能')), '空账提示');
+});
+
+test('client.js TaichuTurnTail：closed 回合显示足迹，未 closed / 无足迹不渲染', async () => {
+    const ex = loadClientWithStates(makeStates('status'));
+    const { TaichuTurnTail } = ex;
+    assert.ok(typeof TaichuTurnTail === 'function', 'turnTail 组件已导出');
+    // 用可控 useState stub 单独跑组件：0=open, 1=footprint, 2=ref 无（useRef 单列）
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    new Function('window', code)({ __ModuleLoader__: { load: (d) => { loaded = d; } } });
+    const run = (states, footprints) => {
+        let idx = 0;
+        const reactStub = {
+            createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
+            useState: () => [states[idx++], () => {}],
+            useEffect: (fn) => { /* 不执行副作用：footprint 由 states 直接注入 */ },
+            useRef: () => ({ current: null }),
+        };
+        const inst = loaded.factory((name) => name === 'react' ? reactStub : null);
+        // 覆写 apiGet 不可行（闭包），这里 states[1] 直接给足迹
+        return flattenEls(inst.__internals.TaichuTurnTail({ turn: { status: 'closed', turn: 3 }, seq: 1, sessionId: 's1' }));
+    };
+    const withData = run([false, { n: 2, query: '迁移方案', sources: ['s1#1', 's2#8'], session: 's1' }]);
+    const text = withData.map((n) => (n.kids ?? []).join('')).join(' ');
+    assert.ok(text.includes('最近注入 2 条'), '注入条数呈现');
+    assert.ok(withData.some((n) => n.props?.['data-action'] === 'tc-tt-toggle'), '展开按钮');
+    const noData = run([false, null]);
+    assert.equal(noData.length, 0, '无足迹不渲染');
+});
+
+// ── TurnTail 取数纪律（P2#5/#6/#7）───────────────────────────────────────────
+
+test('client.js TaichuTurnTail：足迹请求 TTL 内复用（长会话不再 O(回合²) 全量拉）', async () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    new Function('window', code)({ __ModuleLoader__: { load: (d) => { loaded = d; } } });
+    const realNow = Date.now;
+    const realFetch = globalThis.fetch;
+    let now = 1_000_000;
+    let recallFetches = 0;
+    Date.now = () => now;
+    globalThis.fetch = async (url) => {
+        if (String(url).includes('recall-trace')) recallFetches += 1;
+        return { ok: true, json: async () => ({ ok: true, value: { available: true, entries: [{ session: 's1', n: 1 }] } }) };
+    };
+    try {
+        // 单 factory 实例 + 每渲染重置状态游标：模块级缓存跨渲染存活（真实宿主就是单实例）
+        let idx = 0;
+        let states = [false, null];
+        const reactStub = {
+            createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
+            useState: () => [states[idx++], () => {}],
+            useEffect: (fn) => { fn(); }, // 执行副作用：足迹请求真的会发
+            useRef: () => ({ current: { addEventListener() {}, removeEventListener() {} } }),
+        };
+        const inst = loaded.factory((name) => name === 'react' ? reactStub : null);
+        const render = (sessionId) => {
+            idx = 0; states = [false, null];
+            return inst.__internals.TaichuTurnTail({ turn: { status: 'closed', turn: 3 }, seq: 1, sessionId });
+        };
+        const settle = () => new Promise((r) => setTimeout(r, 5));
+        render('s1'); await settle();
+        render('s1'); await settle();
+        assert.equal(recallFetches, 1, 'TTL 内连续回合复用同一次 /recall-trace（否则长会话每回合全量拉 = O(n²)）');
+        now += 6000;
+        render('s1'); await settle();
+        assert.equal(recallFetches, 2, 'TTL 过期后重新拉取新鲜足迹');
+    } finally {
+        Date.now = realNow;
+        globalThis.fetch = realFetch;
+    }
+});
+
+test('client.js TaichuTurnTail：sessionId 缺席/不匹配一律不渲染（不冒充别的会话足迹）', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    new Function('window', code)({ __ModuleLoader__: { load: (d) => { loaded = d; } } });
+    const footprint = { n: 2, query: '迁移方案', sources: ['s1#1'], session: 'OTHER' };
+    const run = (states, props) => {
+        let idx = 0;
+        const reactStub = {
+            createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
+            useState: () => [states[idx++], () => {}],
+            useEffect: () => {},
+            useRef: () => ({ current: null }),
+        };
+        const inst = loaded.factory((name) => name === 'react' ? reactStub : null);
+        return flattenEls(inst.__internals.TaichuTurnTail({ turn: { status: 'closed', turn: 3 }, seq: 1, ...props }));
+    };
+    assert.equal(run([false, footprint], {}).length, 0, 'sessionId 缺席 → fail-closed 不渲染');
+    assert.equal(run([false, footprint], { sessionId: 's1' }).length, 0, 'session 不匹配 → 不渲染别的会话足迹');
+    assert.ok(run([false, { ...footprint, session: 's1' }], { sessionId: 's1' }).length > 0, '匹配才渲染');
+});
+
+test('client.js TaichuTurnTail：click 代理 useEffect 带 []（不每渲染 add/remove listener）', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    const idx = code.indexOf('ttRef.current');
+    assert.ok(idx > 0, 'click 代理 effect 存在');
+    const block = code.slice(idx, idx + 400);
+    assert.match(block, /removeEventListener\('click', onClick\);\s*\}, \[\]\);/, 'effect deps 为空数组（ref 不变，只绑一次）');
+});
+
+// ── panel-config 快照指纹缓存（P2#8）─────────────────────────────────────────
+// panel-config 每次 GET 都跑 snapshotDigest（12 本账全量 sha256），大账本同步阻塞
+// 几十 ms。配置页不要求逐请求实时指纹——30s TTL 足够；过期即回流盘上真相。
+
+test('web cachedSnapshotDigest：TTL 内回缓存，过期重算；panel-config 走缓存版', async () => {
+    const { cachedSnapshotDigest } = await import('../lib/web.js');
+    const root = mkdtempSync(join(tmpdir(), 'taichu-digest-'));
+    try {
+        seedLedgers(root);
+        const a = cachedSnapshotDigest(root, { now: 1000 });
+        writeFileSync(join(root, 'facts.json'), '[]'); // TTL 内改盘
+        const b = cachedSnapshotDigest(root, { now: 1000 + 29000 });
+        assert.deepEqual(b, a, 'TTL 内直接回缓存（不再每请求全量 sha256）');
+        const c = cachedSnapshotDigest(root, { now: 1000 + 31000 });
+        assert.notDeepEqual(c, a, 'TTL 过期重算（盘上真相回流）');
+        const src = readFileSync(new URL('../lib/web.js', import.meta.url), 'utf8');
+        assert.match(src, /cachedSnapshotDigest\(root\)/, 'panel-config 端点用缓存版');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+// ── 配置写面（POST /panel-settings）：白名单旋钮 → settings.json，非账本 ──
+
+test('web POST /panel-settings：写旋钮后 GET 可见，保留未知键，不碰账本', async (t) => {
+    await withServer(t, async (get, root, post) => {
+        seedLedgers(root);
+        const before = readFileSync(join(root, 'facts.json'), 'utf8');
+        // 先埋一个未知键，验证合并写入不会抹掉用户其他覆盖
+        writeFileSync(join(root, 'settings.json'), JSON.stringify({ customThing: 'keep-me', autoAccept: true }));
+
+        const saved = await post('panel-settings', { patch: { autoRecall: false, autoRecallHits: 7, autoAccept: false, autoProposeScope: 'cue' } });
+        assert.equal(saved.status, 200, JSON.stringify(saved.body));
+        assert.equal(saved.body.value.applied.autoRecall, false);
+        assert.equal(saved.body.value.applied.autoProposeScope, 'cue', '枚举旋钮可写');
+        assert.equal(saved.body.value.unknownKeysKept, 1);
+        assert.ok(saved.body.value.note.includes('重启 dsh'), '如实提示不热更新');
+
+        const onDisk = JSON.parse(readFileSync(join(root, 'settings.json'), 'utf8'));
+        assert.equal(onDisk.customThing, 'keep-me', '未知键保留');
+        assert.equal(onDisk.autoRecall, false);
+        assert.equal(onDisk.autoRecallHits, 7);
+        assert.equal(readFileSync(join(root, 'facts.json'), 'utf8'), before, '账本文件一个字节没动');
+
+        const fresh = await get('panel-config');
+        assert.equal(fresh.status, 200);
+        assert.equal(fresh.body.value.autoRecall, false, '刷新看到刚写的值（非进程旧快照）');
+        assert.equal(fresh.body.value.autoRecallHits, 7);
+        assert.equal(fresh.body.value.autoAccept, false);
+        assert.equal(fresh.body.value.autoProposeScope, 'cue', '刷新看到刚写的枚举值');
+        assert.equal(fresh.body.value.settings.customThing, undefined, '覆盖层只回白名单，未知键不回显');
+        assert.equal(fresh.body.value.settings.autoRecall, false);
+        assert.equal(fresh.body.value.editable, true);
+        assert.equal(fresh.body.value.restartRequired, true);
+    });
+});
+
+test('web POST /panel-settings：白名单外旋钮 / 坏类型 / 坏 JSON 一律拒绝，且不留半截文件', async (t) => {
+    await withServer(t, async (get, root, post) => {
+        for (const [patch, code] of [
+            [{ root: '/tmp/evil' }, 'SETTING_NOT_ALLOWED'],
+            [{ apiKey: 'leak' }, 'SETTING_NOT_ALLOWED'],
+            [{ embeddingModel: 'x' }, 'SETTING_NOT_ALLOWED'],
+            [{ autoRecall: 'false' }, 'BAD_SETTING'],
+            [{ autoRecallHits: 0 }, 'BAD_SETTING'],
+            [{ autoRecallHits: 1.5 }, 'BAD_SETTING'],
+            [{ minHitRatio: 2 }, 'BAD_SETTING'],
+            [{ autoProposeScope: 'all' }, 'BAD_SETTING'],
+            [{}, 'EMPTY_PATCH'],
+        ]) {
+            const r = await post('panel-settings', { patch });
+            assert.equal(r.status, 400, `${JSON.stringify(patch)} → ${r.status}`);
+            assert.equal(r.body.error.code, code, JSON.stringify(patch));
+        }
+        assert.equal(existsSync(join(root, 'settings.json')), false, '全被拒 → 没建文件');
+
+        writeFileSync(join(root, 'settings.json'), '{not json');
+        const broken = await post('panel-settings', { patch: { autoRecall: false } });
+        assert.equal(broken.status, 422);
+        assert.equal(broken.body.error.code, 'BAD_SETTINGS_FILE');
+        assert.equal(readFileSync(join(root, 'settings.json'), 'utf8'), '{not json', '坏文件原样保留，不覆盖用户数据');
+        assert.equal(existsSync(join(root, 'settings.json.tmp-1')), false, '没留临时文件');
+    });
+});
+
+// ── panel-settings Origin 闸（P1）────────────────────────────────────────────
+// 浏览器 fetch POST 必带 Origin，curl/本机脚本不带。FENCE 是硬编码常量（任何本机
+// 页面都能带上），单靠它挡不住「静默改行为旋钮（如把 autoAccept 打开）」——写面
+// 必须证明自己来自浏览器。读面不受影响（Origin 缺席仍放行）。
+
+test('web POST /panel-settings：Origin 必带（缺席 403，非本机 Origin 仍拒）', async (t) => {
+    await withServer(t, async (get, root, post) => {
+        seedLedgers(root);
+        const noOrigin = await post('panel-settings', { patch: { autoRecall: false } }, { headers: { noOrigin: true } });
+        assert.equal(noOrigin.status, 403, '无 Origin = 脚本流量，拒');
+        assert.equal(noOrigin.body.error.code, 'ORIGIN_REQUIRED');
+        assert.equal(existsSync(join(root, 'settings.json')), false, '被拒的请求不落盘');
+
+        const ok = await post('panel-settings', { patch: { autoRecall: false } });
+        assert.equal(ok.status, 200, JSON.stringify(ok.body), '带 Origin（浏览器行为）放行');
+
+        const evil = await post('panel-settings', { patch: { autoRecall: false } }, { headers: { origin: 'https://evil.example' } });
+        assert.equal(evil.status, 403, 'Origin 非本机仍拒（既有 admissionCheck 闸）');
+
+        // 读面不收紧：无 Origin 的 GET 照常（admissionCheck 原语义）
+        const readNoOrigin = await get('panel-config', {}, { headers: { noOrigin: true } });
+        assert.equal(readNoOrigin.status, 200, '只读端点不要求 Origin');
+    });
+});
+
+// ── ConfigView 非受控输入回显（P1）───────────────────────────────────────────
+// ConfigView 用 defaultChecked/defaultValue（非受控），React 只在首次挂载应用默认值。
+// 保存/刷新拉到新数据后若不重挂载，输入框保留旧值（用户误以为已保存）。挂载 key 必须
+// 随 tick 变化，强制重建 DOM；cfg-save 成功后 setTick 触发重挂载 + 重拉。
+
+test('client.js ConfigView：挂载 key 随 tick 变化，cfg-save 成功后 bump tick', () => {
+    const data = { autoRecall: true, autoRecallHits: 3, autoAccept: false, storage: {}, index: {}, backup: {}, ledgerRows: {} };
+    const at = (tick) => {
+        const s = makeStates('storage', 21, data);
+        s[20] = tick;
+        const els = flattenEls(loadClientWithStates(s).TaichuPanel());
+        return els.find((n) => typeof n.type === 'function' && n.type.name === 'ConfigView');
+    };
+    const v0 = at(0);
+    const v1 = at(1);
+    assert.ok(v0 && v1, 'storage 域渲染 ConfigView');
+    assert.match(String(v0.props.key), /^v-/, 'key 带 tick 前缀');
+    assert.notEqual(v0.props.key, v1.props.key, 'tick 变 → key 变 → 强制重挂载（非受控输入回显新值）');
+
+    // cfg-save 成功路径必须 bump tick（保存后回显服务端真相，而不是留着输入框旧值）
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    const idx = code.indexOf("action === 'cfg-save'");
+    assert.ok(idx > 0, 'cfg-save 分支存在');
+    const block = code.slice(idx, idx + 1600);
+    assert.match(block, /setTick\(\(v\) => v \+ 1\)/, 'cfg-save 成功后 setTick 强制 ConfigView 重挂载');
+    assert.match(block, /taichu-settings-saved/, 'cfg-save 成功后广播 settings-saved（边距/限宽即时生效）');
+});
+
+test('web 写面红线：POST 其他端点仍 405，GET /panel-config 不写盘', async (t) => {
+    await withServer(t, async (get, root, post) => {
+        for (const action of ['skills', 'panel-config', 'overview', 'doctor']) {
+            const r = await post(action, { patch: { autoRecall: false } });
+            assert.equal(r.status, 405, `${action} 不该可写`);
+        }
+        assert.equal(existsSync(join(root, 'settings.json')), false, '405 分支没偷偷写文件');
+        const r = await get('panel-config');
+        assert.equal(r.status, 200);
+        assert.equal(existsSync(join(root, 'settings.json')), false, 'GET 零写');
+    });
+});
+
+// ── 样式升级契约（2026-12-20 截图事故回归）──────────────────────────────────
+// 旧版 ensureStyles「有元素就 return」：DSH 热重载 JS 后旧 <style> 仍在 DOM，
+// 新 CSS 一行进不去 → 面板裸 HTML（开关堆成一堆）。改为内容指纹比对，旧元素原地升级。
+
+test('client.js ensureStyles：旧 style 元素自动升级，不重复建元素', () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    new Function('window', code)({ __ModuleLoader__: { load: (d) => { loaded = d; } } });
+    const reactStub = {
+        createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
+        useState: () => [null, () => {}], useEffect: () => {}, useRef: () => ({ current: null }),
+    };
+    const oldStyle = { id: 'taichu-panel-style', textContent: '/* OLD CSS — 没有配置域样式 */' };
+    let appended = 0;
+    const documentStub = {
+        head: { appendChild: () => { appended += 1; } },
+        getElementById: (id) => (id === 'taichu-panel-style' ? oldStyle : null),
+        createElement: (tag) => ({ tag, id: '', textContent: '' }),
+    };
+    const prevDocument = globalThis.document;
+    globalThis.document = documentStub;
+    try {
+        const ex = loaded.factory((name) => (name === 'react' ? reactStub : null));
+        ex.apply({ effect: () => {}, slots: { inject: () => {}, register: () => {} } });
+        assert.ok(oldStyle.textContent.includes('.tc-cfg-toggle'), '旧元素被原地升级成新 CSS');
+        assert.ok(oldStyle.textContent.includes('.tc-skill-card'), '技能卡样式一并升级');
+        assert.equal(appended, 0, '不重复建 style 元素');
+        // 再 apply 一次：内容已一致，零写入
+        const before = oldStyle.textContent;
+        ex.apply({ effect: () => {}, slots: { inject: () => {}, register: () => {} } });
+        assert.equal(oldStyle.textContent, before, '内容一致时不再覆写');
+    } finally {
+        if (prevDocument === undefined) delete globalThis.document;
+        else globalThis.document = prevDocument;
+    }
+});
+
+// ── 总览叙事层（v0.28 阶段一）：脉搏 / 待办 / 容量 / 注入轨迹 ─────────────────
+// 红线：足迹是内存态纯读，不伪造轮号（footprint 只有 at，没有 turn 字段）。
+
+test('client.js StatusView：有 trace 时渲染脉搏 + 注入轨迹，无命中如实显示', () => {
+    const overview = {
+        version: '0.26.3', root: '/tmp/root', currentTurn: 17,
+        ledgers: {
+            facts: { rows: 12 }, cognition: { rows: 4 }, skills: { rows: 2 },
+            pledges: { rows: 5, open: 2, overdue: 1 },
+            candidates: { rows: 3, pending: 2 },
+        },
+        index: { available: true, chunks: 128, vectors: 0, mode: 'hybrid' },
+        storage: { engine: 'json', suggested: false, maxLedgerRows: 10000 },
+        invalidRows: { total: 0 },
+    };
+    const trace = { available: true, entries: [
+        { session: 's1', query: 'Redis 迁移方案', n: 3, sources: ['facts#f1', 'cognition#c2', 'candidates#c9'], injected: true, at: Date.now() - 5000 },
+        { session: 's1', query: '无关问题', n: 0, sources: [], injected: false, at: Date.now() - 60000 },
+    ] };
+    const ex = loadClientWithStates(makeStates('status'));
+    const els = flattenEls(ex.StatusView({ overview, trace }));
+    const text = els.map((n) => (n.kids ?? []).join('')).join(' ');
+    assert.ok(els.some((n) => n.props?.className === 'tc-pulse'), '有足迹应渲染脉搏条');
+    assert.ok(text.includes('注入 3 条') && text.includes('事实'), '脉搏显示最近注入，来源 chip 语义化（facts#f1 → 事实）');
+    assert.ok(!text.includes('facts#f1'), '原始 source#anchor 不直接上界面');
+    assert.ok(text.includes('5 秒前'), '相对时间不冒充轮号');
+    assert.ok(els.some((n) => n.props?.className === 'tc-tl-row'), '应渲染注入轨迹');
+    assert.ok(text.includes('无命中 · 未注入'), '零命中轮次如实呈现');
+    assert.ok(!text.includes('查询「'), '轨迹不再渲染查询行（设计稿对齐）');
+    assert.ok(els.filter((n) => n.props?.className === 'tc-kpi').length === 4, '4 大数字卡不回归');
+    assert.ok(els.some((n) => n.props?.className === 'tc-tl-turn'), '轨迹应有相对轮次列（不冒充真轮号）');
+    // chip 配色按来源语义：facts→青 c，candidates→琥珀 a
+    const chips = els.filter((n) => n.props?.className?.startsWith('tc-chip'));
+    assert.ok(chips.some((n) => n.props.className.includes(' c') || n.props.className.endsWith(' c')), '事实 chip 应为青色');
+    assert.ok(chips.some((n) => n.props.className.endsWith(' a')), '候选 chip 应为琥珀色');
+});
+
+test('client.js StatusView：无 trace / 端点缺席时叙事层不渲染，不伪造数据', () => {
+    const overview = {
+        version: '0.26.3', root: '/tmp/root',
+        ledgers: { candidates: { pending: 0 }, pledges: { open: 0, overdue: 0 } },
+        index: { available: true, chunks: 0, mode: 'lexical' },
+        storage: { engine: 'json', suggested: false, maxLedgerRows: 10000 },
+    };
+    const ex = loadClientWithStates(makeStates('status'));
+    // 完全没传 trace（旧宿主/测试直调）
+    const noTrace = flattenEls(ex.StatusView({ overview }));
+    assert.ok(!noTrace.some((n) => n.props?.className === 'tc-pulse'), '无 trace 不渲染脉搏');
+    assert.ok(!noTrace.some((n) => n.props?.className === 'tc-tl-row'), '无 trace 不渲染轨迹');
+    // 端点缺席
+    const absent = flattenEls(ex.StatusView({ overview, trace: { available: false, entries: [] } }));
+    assert.ok(!absent.some((n) => n.props?.className === 'tc-pulse'), '端点缺席不渲染脉搏');
+    // 端点在但无足迹
+    const empty = flattenEls(ex.StatusView({ overview, trace: { available: true, entries: [] } }));
+    const emptyText = empty.map((n) => (n.kids ?? []).join('')).join(' ');
+    assert.ok(empty.some((n) => n.props?.className === 'tc-pulse'), '端点在应渲染脉搏占位');
+    assert.ok(emptyText.includes('发一条消息后'), '无足迹给引导文案，不伪造');
+    assert.ok(emptyText.includes('尚无足迹'), '轨迹空占位');
+});
+
+test('client.js 总览落地：status 域并行拉 overview + recall-trace（复用 state 17）', async () => {
+    const code = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+    let loaded;
+    new Function('window', code)({ __ModuleLoader__: { load: (d) => { loaded = d; } } });
+    let stateIdx = 0;
+    const effects = [];
+    const states = Array(24).fill(null);
+    states[0] = 'status'; states[19] = true;
+    const reactStub = {
+        createElement: (t, p, ...k) => ({ type: t, props: p || {}, kids: k }),
+        useState: () => [states[stateIdx++], () => {}],
+        useEffect: (fn) => { effects.push(fn); }, useRef: () => ({ current: null }),
+    };
+    const ex = loaded.factory((name) => (name === 'react' ? reactStub : null)).__internals;
+    ex.TaichuPanel();
+    const urls = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+        urls.push(String(url));
+        const isTrace = String(url).includes('recall-trace');
+        return { status: 200, json: async () => ({ ok: true, value: isTrace ? { available: true, entries: [] } : { version: '0.26.3', root: '/tmp/root', ledgers: {} } }) };
+    };
+    try {
+        effects[0]();
+        await new Promise((r) => setImmediate(r));
+        assert.ok(urls.some((u) => u.includes('action=overview')), '落地状态页未拉 overview');
+        assert.ok(urls.some((u) => u.includes('action=recall-trace')), '落地状态页未拉注入足迹——脉搏条永远空');
+        assert.ok(urls.some((u) => u.includes('action=candidates')), 'KPI②「最久 N 轮」需要候选真值');
+        assert.ok(urls.some((u) => u.includes('action=pledges')), 'KPI③「本轮到期」需要承诺真值');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
 });
